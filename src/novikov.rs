@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     mono::{length, Monos},
-    resolution::{subtract, Matrix, Resolution},
+    resolution::{subtract, Matrix, Resolution, Sparse},
     ring::{Poly, Ring},
 };
 
@@ -37,7 +37,7 @@ fn change(monos: &Monos, table: &[Vec<Poly>], gens: &[usize], t: usize) -> Matri
 pub fn in_q(ring: Ring, monos: &Monos, res: &Resolution, changes: &[Vec<Vec<Poly>>; 2], s: usize, t: usize) -> Matrix {
     let left = change(monos, &changes[0], &res.gens[s], t);
     let right = change(monos, &changes[1], &res.gens[s + 1], t);
-    left.times(ring, &res.d[s + 1][t]).times(ring, &right)
+    left.times_sparse(ring, &res.d[s + 1][t]).times(ring, &right)
 }
 
 /// A pair of a differential: filtrations and positions of the source and the target.
@@ -84,6 +84,7 @@ pub struct Boundaries {
     table: Table,
     /// By the position of the first term, for the filtrations from `top` on.
     echelon: Vec<Option<(Vec<u64>, Vec<u64>)>>,
+    /// Only those with to > k, i.e. d_r with r > 1.
     pub pairs: Vec<Pair>,
     /// Elements on which all differentials (of length <= R) vanish and that are no targets: filtration,
     /// position, and the cocycle p^k z.
@@ -176,7 +177,9 @@ pub fn differentials(
                     subtract(ring, Arc::make_mut(&mut z).as_mut_slice(), ring.mul(unit, shift), &b.z);
                 } else {
                     assert!(target_length[c] <= to, "a target that is not in I^k");
-                    pairs.push(Pair { k, source: j, to, target: c });
+                    if v > 0 {
+                        pairs.push(Pair { k, source: j, to, target: c });
+                    }
                     above[j] = Some((z.clone(), dz.clone()));
                     table.insert(to, c, k, z, dz);
                     break;
@@ -300,12 +303,12 @@ pub fn groups(ring: Ring, m: &Matrix, length: &[usize], target_length: &[usize])
 
 /// A map W_s -> W_{s'} between two degrees (s, t), given in the bases l^E x, in the bases q^J x.
 pub fn map_in_q(
-    ring: Ring, monos: &Monos, res: &Resolution, changes: &[Vec<Vec<Poly>>; 2], m: &Matrix, from: (usize, usize),
+    ring: Ring, monos: &Monos, res: &Resolution, changes: &[Vec<Vec<Poly>>; 2], m: &Sparse, from: (usize, usize),
     to: (usize, usize),
 ) -> Matrix {
     let left = change(monos, &changes[0], &res.gens[from.0], from.1);
     let right = change(monos, &changes[1], &res.gens[to.0], to.1);
-    left.times(ring, m).times(ring, &right)
+    left.times_sparse(ring, m).times(ring, &right)
 }
 
 /// An element of W_s given in the basis q^J x, in the basis l^E x.

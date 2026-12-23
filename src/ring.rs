@@ -25,6 +25,13 @@ impl Ring {
     pub fn neg(&self, a: u64) -> u64 {
         (self.m - a) % self.m
     }
+    /// Writes the sums modulo p^R to `to` and sets them to 0.
+    pub fn reduce(&self, sum: &mut [u128], to: &mut [u64]) {
+        for (s, z) in sum.iter_mut().zip(to) {
+            *z = if *s == 0 { 0 } else { (*s % self.m as u128) as u64 };
+            *s = 0;
+        }
+    }
     /// p^e, zero for e >= R.
     pub fn pow(&self, e: usize) -> u64 {
         if e >= self.r as usize { 0 } else { self.p.pow(e as u32) }
@@ -142,9 +149,21 @@ pub struct Term {
     pub c: u64,
 }
 
-/// eta_R(l_n) = sum_{0<=i<=n} l_i t_{n-i}^{p^i}. By degree and monomial E: the terms of eta_R(l)^E, sorted, the
-/// first being t^E.
-pub fn right_unit(ring: Ring, monos: &Monos, top: usize) -> Vec<Vec<Vec<Term>>> {
+pub struct Unit {
+    /// By degree and monomial E without l_1: the terms of eta_R(l)^E, sorted, the first being t^E. (Empty for the
+    /// other monomials: eta_R(l_1)^a = (l_1 + t_1)^a.)
+    pub terms: Vec<Vec<Vec<Term>>>,
+    /// The binomial coefficients modulo p^R.
+    pub binomial: Vec<Vec<u64>>,
+}
+
+/// eta_R(l_n) = sum_{0<=i<=n} l_i t_{n-i}^{p^i}.
+pub fn right_unit(ring: Ring, monos: &Monos, top: usize) -> Unit {
+    let mut binomial: Vec<Vec<u64>> = vec![vec![1]];
+    for a in 1..=top {
+        let old = &binomial[a - 1];
+        binomial.push((0..=a).map(|i| ring.add(if i > 0 { old[i - 1] } else { 0 }, if i < a { old[i] } else { 0 })).collect());
+    }
     let p = ring.p as usize;
     assert!(top < 1 << 16 && (0..=top).all(|d| monos.count(d) < 1 << 16));
     let one = [0u16; VARS];
@@ -162,6 +181,10 @@ pub fn right_unit(ring: Ring, monos: &Monos, top: usize) -> Vec<Vec<Vec<Term>>> 
     for d in 1..=top {
         let mut row = Vec::new();
         for (position, e) in monos.list[d].iter().enumerate() {
+            if e[0] > 0 {
+                row.push(Vec::new());
+                continue;
+            }
             let i = (0..VARS).find(|&i| e[i] > 0).unwrap();
             let mut f = *e;
             f[i] -= 1;
@@ -187,10 +210,12 @@ pub fn right_unit(ring: Ring, monos: &Monos, top: usize) -> Vec<Vec<Vec<Term>>> 
             });
             terms.retain(|t| t.c != 0);
             terms.shrink_to_fit();
+            // Sums of so many products below 2^112 fit into 128 bits.
+            assert!(terms.len() + top < 1 << 16);
             assert!(terms[0].f_degree == 0 && terms[0].g as usize == position && terms[0].c == 1);
             row.push(terms);
         }
         all.push(row);
     }
-    all
+    Unit { terms: all, binomial }
 }

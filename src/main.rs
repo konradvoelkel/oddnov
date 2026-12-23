@@ -66,7 +66,7 @@ fn main() {
             let b: Vec<usize> = target.iter().map(|b| b.2).collect();
             // t + 1 is more than the length of any monomial.
             let new = novikov::differentials(ring, &m, &a, &b, t + 1, row.last().unwrap_or(&empty));
-            for x in new.pairs.iter().filter(|x| x.to > x.k) {
+            for x in &new.pairs {
                 let _ = writeln!(
                     text, "E {s} {t} {} {} {} {} {} {} {}", x.k, q * t - s, s + x.k, name(s, t, x.k, source[x.source]),
                     x.to - x.k + 1, x.to, name(s + 1, t, x.to, target[x.target])
