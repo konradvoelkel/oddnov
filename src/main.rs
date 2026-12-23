@@ -95,6 +95,15 @@ fn main() {
             }
             row.push(new);
         }
+        // A differential d_r with r > R is not seen. Its source and target would then both be listed as classes, the
+        // target at least R filtrations above the source. If there is no such pair, nothing was missed.
+        for (s, pair) in row.windows(2).enumerate() {
+            let low = pair[0].permanent.iter().map(|x| x.0).min();
+            let high = pair[1].permanent.iter().map(|x| x.0).max();
+            if let (Some(low), Some(high)) = (low, high) {
+                assert!(high < low + ring.r as usize, "R is too small: a differential from s = {s}, t = {t} may be missed");
+            }
+        }
         (row, text)
     });
     for (row, text) in done {
