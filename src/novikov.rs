@@ -49,12 +49,31 @@ pub struct Pair {
     pub target: usize,
 }
 
-/// p^k z and p^k dz. Neighbouring filtrations mostly share z and dz.
-#[derive(Clone)]
-struct Reduced {
-    k: usize,
+/// The elements p^k z, whose p^k dz have their first term in the filtrations `to` from `low` to `high`,
+/// k = to - shift. Multiplication by v_0 = p mostly does nothing else, so there are few of these.
+struct Run {
+    low: usize,
+    high: usize,
+    shift: usize,
     z: Rc<Vec<u64>>,
     dz: Rc<Vec<u64>>,
+}
+
+/// By the position of the first term.
+#[derive(Default)]
+struct Table(Vec<Vec<Run>>);
+
+impl Table {
+    fn get(&self, to: usize, c: usize) -> Option<&Run> {
+        self.0.get(c)?.iter().find(|r| r.low <= to && to <= r.high)
+    }
+    fn insert(&mut self, to: usize, c: usize, k: usize, z: Rc<Vec<u64>>, dz: Rc<Vec<u64>>) {
+        let same = |r: &&mut Run| r.low == to + 1 && r.shift == to - k && Rc::ptr_eq(&r.z, &z) && Rc::ptr_eq(&r.dz, &dz);
+        match self.0[c].iter_mut().find(same) {
+            Some(r) => r.low = to,
+            None => self.0[c].push(Run { low: to, high: to, shift: to - k, z, dz }),
+        }
+    }
 }
 
 /// d: W_s -> W_{s+1} in one degree, reduced.
@@ -62,7 +81,7 @@ struct Reduced {
 pub struct Boundaries {
     top: usize,
     /// By the first term of dz, for filtrations below `top`.
-    table: HashMap<(usize, usize), Reduced>,
+    table: Table,
     /// By the position of the first term, for the filtrations from `top` on.
     echelon: Vec<Option<(Vec<u64>, Vec<u64>)>>,
     pub pairs: Vec<Pair>,
@@ -120,7 +139,7 @@ pub fn differentials(
             }
         }
     }
-    let mut table: HashMap<(usize, usize), Reduced> = HashMap::new();
+    let mut table = Table((0..m.cols).map(|_| Vec::new()).collect());
     let mut pairs = Vec::new();
     let mut permanent = Vec::new();
     // By position: the element found in filtration k + 1. If it is divisible by p there, it is where the
@@ -128,7 +147,7 @@ pub fn differentials(
     let mut above: Vec<Option<(Rc<Vec<u64>>, Rc<Vec<u64>>)>> = vec![None; m.rows];
     for k in (0..top).rev() {
         for j in (0..m.rows).rev() {
-            if length[j] > k || before.table.contains_key(&(k, j)) {
+            if length[j] > k || before.table.get(k, j).is_some() {
                 continue;
             }
             let start = above[j].take().filter(|(z, _)| z.iter().zip(length).all(|(&x, &l)| l <= k || ring.val(x) + k >= l));
@@ -145,12 +164,12 @@ pub fn differentials(
                     let x = dz[c];
                     subtract(ring, Rc::make_mut(&mut dz).as_mut_slice(), x, b);
                     subtract(ring, Rc::make_mut(&mut z).as_mut_slice(), x, bz);
-                } else if let Some(b) = table.get(&(to, c)) {
-                    // p^k dz and p^b.k b.dz have the same first term up to a unit.
-                    let shift = ring.pow(b.k - k);
+                } else if let Some(b) = table.get(to, c) {
+                    // p^k dz and p^(to - shift) b.dz have the same first term up to a unit.
+                    let shift = ring.pow(to - b.shift - k);
                     let unit = {
                         let x = dz[c] / ring.pow(v);
-                        let y = b.dz[c] / ring.pow(to - b.k);
+                        let y = b.dz[c] / ring.pow(b.shift);
                         ring.mul(x, ring.inv(y))
                     };
                     subtract(ring, Rc::make_mut(&mut dz).as_mut_slice(), ring.mul(unit, shift), &b.dz);
@@ -159,7 +178,7 @@ pub fn differentials(
                     assert!(target_length[c] <= to, "a target that is not in I^k");
                     pairs.push(Pair { k, source: j, to, target: c });
                     above[j] = Some((z.clone(), dz.clone()));
-                    table.insert((to, c), Reduced { k, z, dz });
+                    table.insert(to, c, k, z, dz);
                     break;
                 }
             }
@@ -167,7 +186,7 @@ pub fn differentials(
     }
     // Only the boundaries are needed from here on.
     let none = Rc::new(Vec::new());
-    table.values_mut().for_each(|x| x.z = none.clone());
+    table.0.iter_mut().flatten().for_each(|x| x.z = none.clone());
     echelon.iter_mut().flatten().for_each(|x| x.0 = Vec::new());
     Boundaries { top, table, echelon, pairs, permanent }
 }
@@ -193,8 +212,8 @@ pub fn class_of(ring: Ring, before: &Boundaries, cycles: &Boundaries, k: usize, 
             subtract(ring, &mut v, x, b);
             continue;
         }
-        let (low, b, i) = match before.table.get(&(to, c)) {
-            Some(b) => (b.k, &b.dz, None),
+        let (low, b, i) = match before.table.get(to, c) {
+            Some(b) => (to - b.shift, &b.dz, None),
             None => {
                 let i = *index.get(&(to, c)).expect("the first term of a cocycle");
                 (to, &cycles.permanent[i].2, Some(i))
