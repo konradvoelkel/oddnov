@@ -68,7 +68,7 @@ impl Table {
         self.0.get(c)?.iter().find(|r| r.low <= to && to <= r.high)
     }
     fn insert(&mut self, to: usize, c: usize, k: usize, z: Arc<Vec<u64>>, dz: Arc<Vec<u64>>) {
-        let same = |r: &&mut Run| r.low == to + 1 && r.shift == to - k && r.dz == dz && r.z == z;
+        let same = |r: &&mut Run| r.low == to + 1 && r.shift == to - k && (Arc::ptr_eq(&r.dz, &dz) || r.dz == dz) && (Arc::ptr_eq(&r.z, &z) || r.z == z);
         match self.0[c].iter_mut().find(same) {
             Some(r) => r.low = to,
             None => self.0[c].push(Run { low: to, high: to, shift: to - k, z, dz }),
@@ -143,19 +143,33 @@ pub fn differentials(
     let mut table = Table((0..m.cols).map(|_| Vec::new()).collect());
     let mut pairs = Vec::new();
     let mut permanent = Vec::new();
-    // By position: the element found in filtration k + 1. If it is divisible by p there, it is where the
-    // reduction in filtration k starts; mostly nothing has to be done.
-    let mut above: Vec<Option<(Arc<Vec<u64>>, Arc<Vec<u64>>)>> = vec![None; m.rows];
+    // By position: the element z found in filtration k + 1, dz, the first term of dz, and the least filtration in
+    // which z is allowed. If k is not below it, the reduction in filtration k starts there; mostly nothing has to
+    // be done.
+    type Found = (Arc<Vec<u64>>, Arc<Vec<u64>>, Option<(usize, usize)>, usize);
+    let mut above: Vec<Option<Found>> = vec![None; m.rows];
+    let least = |z: &[u64]| z.iter().zip(length).filter(|(&x, _)| x != 0).map(|(&x, &l)| l.saturating_sub(ring.val(x))).max().unwrap_or(0);
     for k in (0..top).rev() {
         for j in (0..m.rows).rev() {
             if length[j] > k || before.table.get(k, j).is_some() {
                 continue;
             }
-            let start = above[j].take().filter(|(z, _)| z.iter().zip(length).all(|(&x, &l)| l <= k || ring.val(x) + k >= l));
-            let (mut z, mut dz) = start.unwrap_or_else(|| (Arc::new(unit_vector(j)), Arc::new(m.row(j).to_vec())));
+            let start = above[j].take().filter(|x| x.3 <= k);
+            let (mut z, mut dz, mut first, mut from) = start.unwrap_or_else(|| {
+                let dz = m.row(j).to_vec();
+                let first = lead(ring, &dz);
+                (Arc::new(unit_vector(j)), Arc::new(dz), first, length[j])
+            });
+            let mut changed = false;
             loop {
-                let Some((v, c)) = lead(ring, &dz) else {
-                    above[j] = Some((z.clone(), dz));
+                if changed {
+                    first = lead(ring, &dz);
+                }
+                let Some((v, c)) = first else {
+                    if changed {
+                        from = least(&z);
+                    }
+                    above[j] = Some((z.clone(), dz, first, from));
                     permanent.push((k, j, z));
                     break;
                 };
@@ -180,10 +194,14 @@ pub fn differentials(
                     if v > 0 {
                         pairs.push(Pair { k, source: j, to, target: c });
                     }
-                    above[j] = Some((z.clone(), dz.clone()));
+                    if changed {
+                        from = least(&z);
+                    }
+                    above[j] = Some((z.clone(), dz.clone(), first, from));
                     table.insert(to, c, k, z, dz);
                     break;
                 }
+                changed = true;
             }
         }
     }
