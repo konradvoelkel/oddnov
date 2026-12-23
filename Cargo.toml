@@ -1,6 +1,7 @@
 [package]
 name = "oddnov"
 version = "0.1.0"
+description = "The algebraic Novikov spectral sequence and Ext over BP_*BP at an odd prime"
 edition = "2021"
 license = "Apache-2.0"
 
