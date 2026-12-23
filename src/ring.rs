@@ -1,7 +1,7 @@
 //! Integers modulo p^R, and the change of coordinates in L = Z_(p)[l_1, l_2, ...].
 use std::collections::HashMap;
 
-use crate::mono::{add, Exp, Monos, VARS};
+use crate::mono::{Exp, Monos, VARS, add};
 
 /// An integer modulo p^R in Montgomery form, x 2^(64 N) mod p^R, the lowest word first. The valuation and the
 /// exact division by a power of p can be read off this form as well as off x.
@@ -131,8 +131,17 @@ impl<const N: usize> Ring<N> {
                 n = n.wrapping_mul(2u64.wrapping_sub(m[0].wrapping_mul(n)));
             }
             let mut ring = Self {
-                p, r, m, negative: n.wrapping_neg(), one: unit, square: unit, square_mod_p: 0,
-                word_mod_p: ((1u128 << 64) % p as u128) as u64, powers: &[], inverses, smaller: &[],
+                p,
+                r,
+                m,
+                negative: n.wrapping_neg(),
+                one: unit,
+                square: unit,
+                square_mod_p: 0,
+                word_mod_p: ((1u128 << 64) % p as u128) as u64,
+                powers: &[],
+                inverses,
+                smaller: &[],
             };
             for i in 0..128 * N {
                 if i == 64 * N {
@@ -168,7 +177,8 @@ impl<const N: usize> Ring<N> {
     }
     /// The element modulo a small number n that divides p^R.
     pub fn plain(&self, x: &Int<N>, n: u64) -> u64 {
-        self.value(&Sum(*x, [0; N])).iter().rev().fold(0u128, |a, &w| ((a << 64) + w as u128) % n as u128) as u64
+        self.value(&Sum(*x, [0; N])).iter().rev().fold(0u128, |a, &w| ((a << 64) + w as u128) % n as u128)
+            as u64
     }
     /// The form of a sum of products of forms.
     #[inline(always)]
@@ -332,7 +342,12 @@ fn unit(i: usize, k: usize) -> Exp {
 }
 
 /// Images of the monomials of all degrees under x_n -> gens[n-1].
-fn substitute<const N: usize>(ring: Ring<N>, monos: &Monos, top: usize, gens: &[Poly<N>; VARS]) -> Vec<Vec<Poly<N>>> {
+fn substitute<const N: usize>(
+    ring: Ring<N>,
+    monos: &Monos,
+    top: usize,
+    gens: &[Poly<N>; VARS],
+) -> Vec<Vec<Poly<N>>> {
     let mut out: Vec<Vec<Poly<N>>> = Vec::new();
     for d in 0..=top {
         let row = monos.list[d]
@@ -412,7 +427,13 @@ pub fn right_unit<const N: usize>(ring: Ring<N>, monos: &Monos, top: usize) -> U
     let mut binomial: Vec<Vec<Int<N>>> = vec![vec![ring.one]];
     for a in 1..=top {
         let old = &binomial[a - 1];
-        binomial.push((0..=a).map(|i| ring.add(if i > 0 { old[i - 1] } else { [0; N] }, if i < a { old[i] } else { [0; N] })).collect());
+        binomial.push(
+            (0..=a)
+                .map(|i| {
+                    ring.add(if i > 0 { old[i - 1] } else { [0; N] }, if i < a { old[i] } else { [0; N] })
+                })
+                .collect(),
+        );
     }
     let p = ring.p as usize;
     assert!(top < 1 << 16 && (0..=top).all(|d| monos.count(d) < 1 << 16));
@@ -468,4 +489,106 @@ pub fn right_unit<const N: usize>(ring: Ring<N>, monos: &Monos, top: usize) -> U
         all.push(row);
     }
     Unit { terms: all, binomial }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Against arithmetic with u128, for p^R < 2^63.
+    fn small<const N: usize>(p: u64, r: u32) {
+        let ring = Ring::<N>::new(p, r);
+        let m = (p as u128).pow(r);
+        let back = |x: &Int<N>| {
+            let y = ring.value(&Sum(*x, [0; N]));
+            assert!(y[1..].iter().all(|&w| w == 0));
+            y[0] as u128
+        };
+        // A few numbers of every valuation.
+        let mut x = 12345u128;
+        let mut list = vec![0, 1, m - 1];
+        for e in 0..r {
+            for _ in 0..3 {
+                x = (x * 6364136223846793005 + 1442695040888963407) % (1 << 62);
+                list.push(x % m * (p as u128).pow(e) % m);
+            }
+        }
+        for &a in &list {
+            let fa = ring.of(a as u64);
+            assert_eq!(back(&fa), a);
+            assert_eq!(back(&ring.neg(&fa)), (m - a) % m);
+            assert_eq!(ring.plain(&fa, p * p), (a % (p * p) as u128) as u64);
+            assert_eq!(ring.unit(&fa), !a.is_multiple_of(p as u128));
+            if a > 0 {
+                let v = ring.val(&fa);
+                let power = (p as u128).pow(v as u32);
+                assert!(a.is_multiple_of(power) && !(a / power).is_multiple_of(p as u128));
+                assert_eq!(back(&ring.divide(&fa, v)) % (m / power), a / power);
+                if v == 0 {
+                    assert_eq!(back(&ring.mul(&fa, &ring.inv(&fa))), 1);
+                }
+            }
+            for &b in &list {
+                let fb = ring.of(b as u64);
+                assert_eq!(back(&ring.add(fa, fb)), (a + b) % m);
+                assert_eq!(back(&ring.mul(&fa, &fb)), a * b % m);
+            }
+        }
+    }
+
+    #[test]
+    fn small_numbers() {
+        small::<1>(3, 30);
+        small::<1>(23, 10);
+        small::<2>(5, 26);
+        small::<3>(7, 22);
+        small::<4>(23, 13);
+    }
+
+    /// (1 + p) has the inverse 1 - p + p^2 - .. modulo p^R, with numbers that need all words.
+    fn series<const N: usize>(p: u64) {
+        let ring = Ring::<N>::new(p, Ring::<N>::most(p));
+        let mut sum = [0; N];
+        for e in 0..ring.r as usize {
+            let x = ring.pow(e);
+            assert_eq!(ring.val(&x), e);
+            assert!(
+                ring.divide(&x, e) == ring.one
+                    || ring.val(&ring.add(ring.divide(&x, e), ring.neg(&ring.one))) >= ring.r as usize - e
+            );
+            sum = ring.add(sum, if e % 2 == 0 { x } else { ring.neg(&x) });
+        }
+        assert!(sum == ring.inv(&ring.of(p + 1)));
+        assert!(ring.mul(&sum, &ring.of(p + 1)) == ring.one);
+    }
+
+    #[test]
+    fn large_numbers() {
+        series::<1>(3);
+        series::<2>(7);
+        series::<3>(19);
+        series::<4>(23);
+        series::<8>(3);
+    }
+
+    #[test]
+    fn base_changes_are_inverse() {
+        let (p, top) = (3, 30);
+        let ring = Ring::<1>::new(p, 20);
+        let monos = Monos::new(p, top);
+        let [one, two] = base_changes(ring, &monos, top);
+        for t in 0..=top {
+            for i in 0..monos.count(t) {
+                let mut sum: HashMap<Exp, Int<1>> = HashMap::new();
+                for (e, c) in &one[t][i] {
+                    for (f, d) in &two[t][monos.find(t, e)] {
+                        let x = sum.entry(*f).or_insert([0]);
+                        *x = ring.add(*x, ring.mul(c, d));
+                    }
+                }
+                sum.retain(|_, x| !zero(x));
+                assert!(sum.len() == 1 && sum[&monos.list[t][i]] == ring.one);
+            }
+        }
+    }
 }

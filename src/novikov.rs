@@ -2,15 +2,15 @@
 use std::{collections::HashMap, sync::Arc};
 
 use crate::{
-    mono::{length, Monos},
-    resolution::{subtract, Matrix, Resolution, Sparse},
-    ring::{zero, Int, Poly, Ring},
+    mono::{Monos, length},
+    resolution::{Matrix, Resolution, Sparse, subtract},
+    ring::{Int, Poly, Ring, zero},
 };
 
 /// The basis q^J x of W_s in degree t: the generator, the position of J, |J|.
 pub fn basis(monos: &Monos, gens: &[usize], t: usize) -> Vec<(usize, usize, usize)> {
     let mut out = Vec::new();
-    for (x, &g) in gens.iter().enumerate().take_while(|(_, &g)| g <= t) {
+    for (x, &g) in gens.iter().enumerate().take_while(|x| *x.1 <= t) {
         out.extend(monos.list[t - g].iter().enumerate().map(|(j, e)| (x, j, length(e))));
     }
     out
@@ -34,7 +34,14 @@ fn change<const N: usize>(monos: &Monos, table: &[Vec<Poly<N>>], gens: &[usize],
 }
 
 /// d: W_s -> W_{s+1} in the bases q^J x.
-pub fn in_q<const N: usize>(ring: Ring<N>, monos: &Monos, res: &Resolution<N>, changes: &[Vec<Vec<Poly<N>>>; 2], s: usize, t: usize) -> Matrix<N> {
+pub fn in_q<const N: usize>(
+    ring: Ring<N>,
+    monos: &Monos,
+    res: &Resolution<N>,
+    changes: &[Vec<Vec<Poly<N>>>; 2],
+    s: usize,
+    t: usize,
+) -> Matrix<N> {
     let left = change(monos, &changes[0], &res.gens[s], t);
     let right = change(monos, &changes[1], &res.gens[s + 1], t);
     left.times_sparse(ring, &res.d[s + 1][t]).times(ring, &right)
@@ -83,7 +90,12 @@ impl<const N: usize> Table<N> {
         self.0.get(c)?.iter().find(|r| r.low <= to && to <= r.high)
     }
     fn insert(&mut self, to: usize, c: usize, k: usize, z: Arc<Vec<Int<N>>>, dz: Arc<Vec<Int<N>>>) {
-        let same = |r: &&mut Run<N>| r.low == to + 1 && r.shift == to - k && (Arc::ptr_eq(&r.dz, &dz) || r.dz == dz) && (Arc::ptr_eq(&r.z, &z) || r.z == z);
+        let same = |r: &&mut Run<N>| {
+            r.low == to + 1
+                && r.shift == to - k
+                && (Arc::ptr_eq(&r.dz, &dz) || r.dz == dz)
+                && (Arc::ptr_eq(&r.z, &z) || r.z == z)
+        };
         match self.0[c].iter_mut().find(same) {
             Some(r) => r.low = to,
             None => self.0[c].push(Run { low: to, high: to, shift: to - k, z, dz, terms: Vec::new() }),
@@ -109,7 +121,14 @@ pub struct Boundaries<const N: usize> {
 
 impl<const N: usize> Boundaries<N> {
     pub fn empty() -> Self {
-        Self { top: 0, table: Table(Vec::new()), echelon: Vec::new(), last: Vec::new(), pairs: Vec::new(), permanent: Vec::new() }
+        Self {
+            top: 0,
+            table: Table(Vec::new()),
+            echelon: Vec::new(),
+            last: Vec::new(),
+            pairs: Vec::new(),
+            permanent: Vec::new(),
+        }
     }
     /// Keeps the classes only.
     pub fn forget(&mut self) {
@@ -149,12 +168,17 @@ fn lead<const N: usize>(ring: Ring<N>, v: &[Int<N>]) -> Option<(usize, usize)> {
 /// treated from large to small filtration k, and dz is reduced by its first term.
 /// `before`: the same for W_{s-1} -> W_s.
 pub fn differentials<const N: usize>(
-    ring: Ring<N>, m: &Matrix<N>, length: &[usize], target_length: &[usize], top: usize,
+    ring: Ring<N>,
+    m: &Matrix<N>,
+    length: &[usize],
+    target_length: &[usize],
+    top: usize,
     before: &Boundaries<N>,
 ) -> Boundaries<N> {
     // In filtrations >= top every p^k q^J x occurs, and the pattern is that of the matrix modulo p.
     let mut echelon: Vec<Option<(Vec<Int<N>>, Vec<Int<N>>)>> = vec![None; m.cols];
-    let unit_vector = |j: usize| (0..m.rows).map(|i| if i == j { ring.one } else { [0; N] }).collect::<Vec<_>>();
+    let unit_vector =
+        |j: usize| (0..m.rows).map(|i| if i == j { ring.one } else { [0; N] }).collect::<Vec<_>>();
     for i in 0..m.rows {
         let mut row = m.row(i).to_vec();
         let mut z = unit_vector(i);
@@ -185,7 +209,14 @@ pub fn differentials<const N: usize>(
     // be done.
     type Found<const N: usize> = (Arc<Vec<Int<N>>>, Arc<Vec<Int<N>>>, Option<(usize, usize)>, usize);
     let mut above: Vec<Option<Found<N>>> = vec![None; m.rows];
-    let least = |z: &[Int<N>]| z.iter().zip(length).filter(|(x, _)| !zero(x)).map(|(x, &l)| l.saturating_sub(ring.val(x))).max().unwrap_or(0);
+    let least = |z: &[Int<N>]| {
+        z.iter()
+            .zip(length)
+            .filter(|(x, _)| !zero(x))
+            .map(|(x, &l)| l.saturating_sub(ring.val(x)))
+            .max()
+            .unwrap_or(0)
+    };
     for k in (0..top).rev() {
         for j in (0..m.rows).rev() {
             if length[j] > k || before.table.get(k, j).is_some() {
@@ -251,8 +282,15 @@ pub fn differentials<const N: usize>(
 
 /// The class of the cocycle p^k v of W_s, as a combination of the classes `cycles.permanent`;
 /// `before`: d on W_{s-1}, compressed. The coefficients are integers modulo p^R.
-pub fn class_of<const N: usize>(ring: Ring<N>, before: &Boundaries<N>, cycles: &Boundaries<N>, k: usize, mut v: Vec<Int<N>>) -> Vec<Int<N>> {
-    let index: HashMap<(usize, usize), usize> = cycles.permanent.iter().enumerate().map(|(i, x)| ((x.0, x.1), i)).collect();
+pub fn class_of<const N: usize>(
+    ring: Ring<N>,
+    before: &Boundaries<N>,
+    cycles: &Boundaries<N>,
+    k: usize,
+    mut v: Vec<Int<N>>,
+) -> Vec<Int<N>> {
+    let index: HashMap<(usize, usize), usize> =
+        cycles.permanent.iter().enumerate().map(|(i, x)| ((x.0, x.1), i)).collect();
     let mut out = vec![[0; N]; cycles.permanent.len()];
     // v is a cocycle modulo p^R, but it equals one in A only up to p^(k+R) W, which is not in A. An element that
     // supports d_r is seen as a cocycle in the last r - 1 digits, so these are not read; a division by p^e
@@ -319,7 +357,12 @@ pub fn structure<const N: usize>(ring: Ring<N>, times_p: &[Vec<Int<N>>]) -> Vec<
 /// The exponents e of the summands Z/p^e of the cohomology in W_{s+1}: the elementary divisors of
 /// d: A⊗X_s -> A⊗X_{s+1} in the bases v^J x, modulo p^digits. Those with e >= digits
 /// are not seen; the second result is `digits`. Rationally the complex is exact for t > 0.
-pub fn groups<const N: usize>(ring: Ring<N>, m: &Matrix<N>, length: &[usize], target_length: &[usize]) -> Option<(Vec<usize>, usize)> {
+pub fn groups<const N: usize>(
+    ring: Ring<N>,
+    m: &Matrix<N>,
+    length: &[usize],
+    target_length: &[usize],
+) -> Option<(Vec<usize>, usize)> {
     let most = target_length.iter().copied().max().unwrap_or(0);
     let digits = (ring.r as usize).checked_sub(most).filter(|&d| d >= 4)?;
     let small = ring.smaller(digits);
@@ -368,7 +411,12 @@ pub fn groups<const N: usize>(ring: Ring<N>, m: &Matrix<N>, length: &[usize], ta
 
 /// A map W_s -> W_{s'} between two degrees (s, t), given in the bases l^E x, in the bases q^J x.
 pub fn map_in_q<const N: usize>(
-    ring: Ring<N>, monos: &Monos, res: &Resolution<N>, changes: &[Vec<Vec<Poly<N>>>; 2], m: &Sparse<N>, from: (usize, usize),
+    ring: Ring<N>,
+    monos: &Monos,
+    res: &Resolution<N>,
+    changes: &[Vec<Vec<Poly<N>>>; 2],
+    m: &Sparse<N>,
+    from: (usize, usize),
     to: (usize, usize),
 ) -> Matrix<N> {
     let left = change(monos, &changes[0], &res.gens[from.0], from.1);
@@ -377,7 +425,15 @@ pub fn map_in_q<const N: usize>(
 }
 
 /// An element of W_s given in the basis q^J x, in the basis l^E x.
-pub fn in_l<const N: usize>(ring: Ring<N>, monos: &Monos, res: &Resolution<N>, changes: &[Vec<Vec<Poly<N>>>; 2], v: &[Int<N>], s: usize, t: usize) -> Vec<Int<N>> {
+pub fn in_l<const N: usize>(
+    ring: Ring<N>,
+    monos: &Monos,
+    res: &Resolution<N>,
+    changes: &[Vec<Vec<Poly<N>>>; 2],
+    v: &[Int<N>],
+    s: usize,
+    t: usize,
+) -> Vec<Int<N>> {
     let m = Matrix { rows: 1, cols: v.len(), a: v.to_vec() };
     m.times(ring, &change(monos, &changes[0], &res.gens[s], t)).a
 }

@@ -8,8 +8,8 @@
 //! So for each y one linear equation is solved, over the integers modulo p^R:
 //!     d_{s-1} (N_y + delta_y) = 0,  N_y known, delta_y with values in A.
 use crate::{
-    mono::{add, length, Monos},
-    ring::{zero, Int, Poly, Ring, Sum, Unit},
+    mono::{Monos, add, length},
+    ring::{Int, Poly, Ring, Sum, Unit, zero},
 };
 
 /// A dense matrix, by rows.
@@ -64,7 +64,8 @@ impl<const N: usize> Sparse<N> {
     fn new(m: &Matrix<N>) -> Self {
         let mut out = Self { cols: m.cols, start: vec![0], entries: Vec::new() };
         for i in 0..m.rows {
-            out.entries.extend(m.row(i).iter().enumerate().filter(|(_, x)| !zero(x)).map(|(j, &x)| (j as u32, x)));
+            out.entries
+                .extend(m.row(i).iter().enumerate().filter(|(_, x)| !zero(x)).map(|(j, &x)| (j as u32, x)));
             out.start.push(out.entries.len() as u32);
         }
         out.entries.shrink_to_fit();
@@ -106,7 +107,11 @@ impl<const N: usize> Packed<N> {
     fn new(m: &Matrix<N>) -> Self {
         assert!(m.cols <= 1 << 16);
         let n = m.a.iter().filter(|x| !zero(x)).count();
-        let mut out = Self { start: Vec::with_capacity(m.rows + 1), index: Vec::with_capacity(n), value: Vec::with_capacity(n) };
+        let mut out = Self {
+            start: Vec::with_capacity(m.rows + 1),
+            index: Vec::with_capacity(n),
+            value: Vec::with_capacity(n),
+        };
         out.start.push(0);
         for i in 0..m.rows {
             for (j, x) in m.row(i).iter().enumerate().filter(|(_, x)| !zero(x)) {
@@ -180,7 +185,13 @@ pub struct Image<const N: usize> {
 impl<const N: usize> Image<N> {
     /// The image of 0, in a module with a basis of n elements.
     fn zero(n: usize) -> Self {
-        Self { pivots: Vec::new(), free: (0..n).collect(), rest: Sparse::empty(), combination: Sparse::empty(), from: Vec::new() }
+        Self {
+            pivots: Vec::new(),
+            free: (0..n).collect(),
+            rest: Sparse::empty(),
+            combination: Sparse::empty(),
+            from: Vec::new(),
+        }
     }
 }
 
@@ -222,14 +233,23 @@ impl<const N: usize> Resolution<N> {
     }
 
     /// The degree t, after all lower ones.
-    pub fn step(&mut self, ring: Ring<N>, monos: &Monos, unit: &Unit<N>, to_q: &[Vec<Poly<N>>], t: usize, threads: usize) {
+    pub fn step(
+        &mut self,
+        ring: Ring<N>,
+        monos: &Monos,
+        unit: &Unit<N>,
+        to_q: &[Vec<Poly<N>>],
+        t: usize,
+        threads: usize,
+    ) {
         let Self { gens, d, images, delta } = self;
         let last = gens.len() - 1;
         {
             let mut image = Image::zero(monos.count(t));
             d[0].push(Sparse::empty());
             // Only values from lower degrees are needed for this, so all s can be treated at once.
-            let work: Vec<(usize, usize)> = (1..=last).flat_map(|s| (0..gens[s].len()).map(move |y| (s, y))).collect();
+            let work: Vec<(usize, usize)> =
+                (1..=last).flat_map(|s| (0..gens[s].len()).map(move |y| (s, y))).collect();
             let mut known = parallel(threads, work.len(), |i| {
                 let (s, y) = work[i];
                 let (source, height) = offsets(monos, &gens[s - 1], t);
@@ -338,7 +358,13 @@ impl<const N: usize> Resolution<N> {
                         rest.a[i * free.len() + j] = r[c];
                     }
                 }
-                let next = Image { pivots, free, rest: Sparse::new(&rest), combination: Sparse::new(&u), from: image.free.clone() };
+                let next = Image {
+                    pivots,
+                    free,
+                    rest: Sparse::new(&rest),
+                    combination: Sparse::new(&u),
+                    from: image.free.clone(),
+                };
                 images[s - 1].push(std::mem::replace(&mut image, next));
                 d[s].push(sparse);
             }
@@ -361,7 +387,13 @@ pub struct ChainMap<const N: usize> {
 impl<const N: usize> ChainMap<N> {
     pub fn new(res: &Resolution<N>, a: usize, b: usize, cocycle: Vec<Int<N>>) -> Self {
         let last = res.gens.len() - a - 1;
-        Self { a, b, cocycle, out: (0..last).map(|_| Vec::new()).collect(), values: (0..last).map(|_| Vec::new()).collect() }
+        Self {
+            a,
+            b,
+            cocycle,
+            out: (0..last).map(|_| Vec::new()).collect(),
+            values: (0..last).map(|_| Vec::new()).collect(),
+        }
     }
 
     pub fn forget(&mut self, u: usize) {
@@ -369,7 +401,16 @@ impl<const N: usize> ChainMap<N> {
     }
 
     /// The degree u of the source, after all lower ones; the resolution has to be there in the degrees u and u + b.
-    pub fn step(&mut self, res: &Resolution<N>, ring: Ring<N>, monos: &Monos, unit: &Unit<N>, to_q: &[Vec<Poly<N>>], u: usize, threads: usize) {
+    pub fn step(
+        &mut self,
+        res: &Resolution<N>,
+        ring: Ring<N>,
+        monos: &Monos,
+        unit: &Unit<N>,
+        to_q: &[Vec<Poly<N>>],
+        u: usize,
+        threads: usize,
+    ) {
         let Self { a, b, cocycle, out, values } = self;
         let (a, b) = (*a, *b);
         let last = out.len();
@@ -378,16 +419,31 @@ impl<const N: usize> ChainMap<N> {
         }
         {
             let work: Vec<(usize, usize, usize)> = (0..last)
-                .flat_map(|s| res.gens[s + a].iter().enumerate().take_while(|(_, &g)| g <= u + b).map(move |(y, &g)| (s, y, g)))
+                .flat_map(|s| {
+                    res.gens[s + a]
+                        .iter()
+                        .enumerate()
+                        .take_while(|x| *x.1 <= u + b)
+                        .map(move |(y, &g)| (s, y, g))
+                })
                 .collect();
             // The source begins in degree 0; degrees below g - b have no values.
             let known = parallel(threads, work.len(), |i| {
                 let (s, y, g) = work[i];
                 let (start, height) = res.offsets(monos, s, u);
-                let known = lower_terms(
-                    ring, monos, unit, &res.gens[s], &values[s][y], g.saturating_sub(b), b.saturating_sub(g), u, &start, height,
-                );
-                known
+
+                lower_terms(
+                    ring,
+                    monos,
+                    unit,
+                    &res.gens[s],
+                    &values[s][y],
+                    g.saturating_sub(b),
+                    b.saturating_sub(g),
+                    u,
+                    &start,
+                    height,
+                )
             });
             let mut known = known.into_iter();
             for s in 0..last {
@@ -398,9 +454,16 @@ impl<const N: usize> ChainMap<N> {
                 let solved = parallel(few(threads, &known), known.len(), |y| {
                     let (known, part) = known[y].clone();
                     let degree = u + b - res.gens[s + a][y];
-                    let right = (s > 0 && u > 0)
-                        .then(|| out[s - 1][u].times(ring, &res.d[s + a][u + b], starts[y], starts[y] + monos.count(degree)));
-                    let (mut full, mut new) = correct(ring, monos, to_q, &res.images[s][u], known, right.as_ref(), degree);
+                    let right = (s > 0 && u > 0).then(|| {
+                        out[s - 1][u].times(
+                            ring,
+                            &res.d[s + a][u + b],
+                            starts[y],
+                            starts[y] + monos.count(degree),
+                        )
+                    });
+                    let (mut full, mut new) =
+                        correct(ring, monos, to_q, &res.images[s][u], known, right.as_ref(), degree);
                     if s == 0 && u == 0 {
                         full.a.copy_from_slice(&cocycle[starts[y]..starts[y] + full.cols]);
                         new.a.copy_from_slice(&full.a);
@@ -467,8 +530,16 @@ impl<const N: usize> Value<N> {
 /// The second result is the part of phi_a(E) without the term t^E, on which delta_y is not known yet.
 #[allow(clippy::too_many_arguments)]
 fn lower_terms<const N: usize>(
-    ring: Ring<N>, monos: &Monos, unit: &Unit<N>, source: &[usize], delta: &[Value<N>], g: usize, excess: usize,
-    t: usize, start: &[usize], height: usize,
+    ring: Ring<N>,
+    monos: &Monos,
+    unit: &Unit<N>,
+    source: &[usize],
+    delta: &[Value<N>],
+    g: usize,
+    excess: usize,
+    t: usize,
+    start: &[usize],
+    height: usize,
 ) -> (Matrix<N>, Matrix<N>) {
     let width = monos.count(t - g + excess);
     let mut out = Matrix::new(height, width);
@@ -522,7 +593,13 @@ fn lower_terms<const N: usize>(
 /// Solves d(N + delta) = right (0 if not given) with delta = 0 on the rows `free` of the image of d.
 /// Returns N + delta and delta.
 fn correct<const N: usize>(
-    ring: Ring<N>, monos: &Monos, to_q: &[Vec<Poly<N>>], image: &Image<N>, known: Matrix<N>, right: Option<&Matrix<N>>, degree: usize,
+    ring: Ring<N>,
+    monos: &Monos,
+    to_q: &[Vec<Poly<N>>],
+    image: &Image<N>,
+    known: Matrix<N>,
+    right: Option<&Matrix<N>>,
+    degree: usize,
 ) -> (Matrix<N>, Matrix<N>) {
     let width = known.cols;
     let mut full = known;

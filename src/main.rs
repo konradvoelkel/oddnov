@@ -43,7 +43,11 @@ fn run<const N: usize>(ring: ring::Ring<N>, text: &[String]) {
     // The time since the start and the largest memory so far (Linux).
     let peak = || {
         let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-        status.lines().find_map(|l| l.strip_prefix("VmHWM:")?.trim().strip_suffix(" kB")?.parse::<u64>().ok()).unwrap_or(0) / 1000
+        status
+            .lines()
+            .find_map(|l| l.strip_prefix("VmHWM:")?.trim().strip_suffix(" kB")?.parse::<u64>().ok())
+            .unwrap_or(0)
+            / 1000
     };
     let time = |what: &str| eprintln!("{:8.1}s {:6} MB {what}", clock.elapsed().as_secs_f64(), peak());
     let monos = mono::Monos::new(p, top);
@@ -77,7 +81,8 @@ fn run<const N: usize>(ring: ring::Ring<N>, text: &[String]) {
         }
         spent[0] += now.elapsed().as_secs_f64();
         let now = Instant::now();
-        for (row, text) in resolution::parallel(threads, degrees.len(), |i| context.degree(&res, degrees[i])) {
+        for (row, text) in resolution::parallel(threads, degrees.len(), |i| context.degree(&res, degrees[i]))
+        {
             print!("{text}");
             rows.push(row);
         }
@@ -92,9 +97,14 @@ fn run<const N: usize>(ring: ring::Ring<N>, text: &[String]) {
                             continue;
                         }
                         let letter = format!("M {}", context.name(&res, a, b, *k, rows[b].bases[a][*j]));
-                        let cocycle: Vec<ring::Int<N>> = z.iter().map(|x| ring.mul(x, &ring.pow(*k))).collect();
+                        let cocycle: Vec<ring::Int<N>> =
+                            z.iter().map(|x| ring.mul(x, &ring.pow(*k))).collect();
                         let cocycle = novikov::in_l(ring, &monos, &res, &changes, &cocycle, a, b);
-                        products.push(Product { letter, map: resolution::ChainMap::new(&res, a, b, cocycle), text: String::new() });
+                        products.push(Product {
+                            letter,
+                            map: resolution::ChainMap::new(&res, a, b, cocycle),
+                            text: String::new(),
+                        });
                     }
                 }
                 if t >= b {
@@ -126,7 +136,11 @@ fn run<const N: usize>(ring: ring::Ring<N>, text: &[String]) {
         print!("{}", x.text);
     }
     time(&format!(
-        "{} generators; resolution {:.1} s, spectral sequence {:.1} s, products {:.1} s", res.gens.iter().map(Vec::len).sum::<usize>(), spent[0], spent[1], spent[2]
+        "{} generators; resolution {:.1} s, spectral sequence {:.1} s, products {:.1} s",
+        res.gens.iter().map(Vec::len).sum::<usize>(),
+        spent[0],
+        spent[1],
+        spent[2]
     ));
 }
 
@@ -156,7 +170,14 @@ struct Context<'a, const N: usize> {
 }
 
 impl<const N: usize> Context<'_, N> {
-    fn name(&self, res: &resolution::Resolution<N>, s: usize, t: usize, k: usize, (x, j, l): (usize, usize, usize)) -> String {
+    fn name(
+        &self,
+        res: &resolution::Resolution<N>,
+        s: usize,
+        t: usize,
+        k: usize,
+        (x, j, l): (usize, usize, usize),
+    ) -> String {
         let g = res.gens[s][x];
         let mut v = String::new();
         if k > l {
@@ -190,8 +211,15 @@ impl<const N: usize> Context<'_, N> {
             }
             for x in &new.pairs {
                 let _ = writeln!(
-                    text, "E {s} {t} {} {} {} {} {} {} {}", x.k, q * t - s, s + x.k, name(s, t, x.k, source[x.source]),
-                    x.to - x.k + 1, x.to, name(s + 1, t, x.to, target[x.target])
+                    text,
+                    "E {s} {t} {} {} {} {} {} {} {}",
+                    x.k,
+                    q * t - s,
+                    s + x.k,
+                    name(s, t, x.k, source[x.source]),
+                    x.to - x.k + 1,
+                    x.to,
+                    name(s + 1, t, x.to, target[x.target])
                 );
             }
             for &(k, j, _) in &new.permanent {
@@ -204,14 +232,26 @@ impl<const N: usize> Context<'_, N> {
                     .map(|(k, _, z)| novikov::class_of(ring, &row[s - 1], &new, k + 1, z.to_vec()))
                     .collect();
                 for (x, y) in new.permanent.iter().zip(&times_p) {
-                    print(&mut text, ring, "P", s, t, &name(s, t, x.0, source[x.1]), y, |i| name(s, t, new.permanent[i].0, source[new.permanent[i].1]));
+                    print(&mut text, ring, "P", s, t, &name(s, t, x.0, source[x.1]), y, |i| {
+                        name(s, t, new.permanent[i].0, source[new.permanent[i].1])
+                    });
                 }
                 let g = novikov::structure(ring, &times_p);
                 if !g.is_empty() {
-                    let _ = writeln!(text, "G {s} {t} {} {}", q * t - s, g.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(","));
+                    let _ = writeln!(
+                        text,
+                        "G {s} {t} {} {}",
+                        q * t - s,
+                        g.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(",")
+                    );
                 }
                 // The same groups as elementary divisors of a matrix, where the digits suffice.
-                if let Some((h, digits)) = novikov::groups(ring, &novikov::in_q(ring, monos, res, changes, s - 1, t), &bases[s - 1].iter().map(|b| b.2).collect::<Vec<_>>(), &a) {
+                if let Some((h, digits)) = novikov::groups(
+                    ring,
+                    &novikov::in_q(ring, monos, res, changes, s - 1, t),
+                    &bases[s - 1].iter().map(|b| b.2).collect::<Vec<_>>(),
+                    &a,
+                ) {
                     let g: Vec<usize> = g.into_iter().filter(|&e| e < digits).collect();
                     assert_eq!(g, h, "two ways to the group s = {s}, t = {t}");
                 }
@@ -227,14 +267,25 @@ impl<const N: usize> Context<'_, N> {
             let low = pair[0].permanent.iter().map(|x| x.0).min();
             let high = pair[1].permanent.iter().map(|x| x.0).max();
             if let (Some(low), Some(high)) = (low, high) {
-                assert!(high < low + ring.r as usize, "R is too small: a differential from s = {s}, t = {t} may be missed");
+                assert!(
+                    high < low + ring.r as usize,
+                    "R is too small: a differential from s = {s}, t = {t} may be missed"
+                );
             }
         }
         (Row { bases, all: row }, text)
     }
 
     /// The products of the classes of degree t (`from`) with that of the map, in degree t + b (`to`).
-    fn products(&self, res: &resolution::Resolution<N>, letter: &str, map: &resolution::ChainMap<N>, from: &Row<N>, to: &Row<N>, t: usize) -> String {
+    fn products(
+        &self,
+        res: &resolution::Resolution<N>,
+        letter: &str,
+        map: &resolution::ChainMap<N>,
+        from: &Row<N>,
+        to: &Row<N>,
+        t: usize,
+    ) -> String {
         let Self { ring, monos, changes, .. } = *self;
         let (a, b) = (map.a, map.b);
         let mut text = String::new();
@@ -256,8 +307,22 @@ impl<const N: usize> Context<'_, N> {
     }
 }
 
-fn print<const N: usize>(out: &mut String, ring: ring::Ring<N>, letter: &str, s: usize, t: usize, x: &str, y: &[ring::Int<N>], name: impl Fn(usize) -> String) {
-    let sum: Vec<String> = y.iter().enumerate().filter(|(_, c)| !ring::zero(c)).map(|(i, c)| format!("{} {}", ring.plain(c, ring.p.pow(3)), name(i))).collect();
+fn print<const N: usize>(
+    out: &mut String,
+    ring: ring::Ring<N>,
+    letter: &str,
+    s: usize,
+    t: usize,
+    x: &str,
+    y: &[ring::Int<N>],
+    name: impl Fn(usize) -> String,
+) {
+    let sum: Vec<String> = y
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| !ring::zero(c))
+        .map(|(i, c)| format!("{} {}", ring.plain(c, ring.p.pow(3)), name(i)))
+        .collect();
     if !sum.is_empty() {
         let _ = writeln!(out, "{letter} {s} {t} {x} : {}", sum.join(" + "));
     }

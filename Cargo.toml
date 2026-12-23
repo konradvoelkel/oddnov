@@ -1,10 +1,16 @@
 [package]
 name = "oddnov"
 version = "0.1.0"
+edition = "2024"
 description = "The algebraic Novikov spectral sequence and Ext over BP_*BP at an odd prime"
-edition = "2021"
+authors = ["Konrad Völkel <mail@konradvoelkel.com>"]
 license = "Apache-2.0"
+publish = false
+
+[lints.clippy]
+# The indices are degrees, and mean the same in several tables.
+needless_range_loop = "allow"
+too_many_arguments = "allow"
 
 [profile.release]
-debug-assertions = false
 opt-level = 3

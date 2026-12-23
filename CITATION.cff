@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: >-
+  If you use this program or its tables, please cite it as below, and cite Guozhen Wang's paper, whose method it follows.
+type: software
+title: "oddnov: the algebraic Novikov spectral sequence and Ext over BP_*BP at an odd prime"
+version: "0.1.0"
+authors:
+  - family-names: Völkel
+    given-names: Konrad
+    orcid: "https://orcid.org/0000-0002-4144-4199"
+license: Apache-2.0
+references:
+  - type: article
+    title: "Computations of the Adams-Novikov E2-term"
+    authors:
+      - family-names: Wang
+        given-names: Guozhen
+    journal: "Chinese Annals of Mathematics, Series B"
+    volume: 42
+    issue: 4
+    start: 551
+    end: 560
+    year: 2021
+    doi: 10.1007/s11401-021-0277-2

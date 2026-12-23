@@ -24,7 +24,8 @@ impl Monos {
         assert!(2 * deg[VARS - 1] > top, "more variables needed");
         let mut list = vec![Vec::new(); top + 1];
         let high = |d4: usize, d5: usize| d4 * deg[3] + d5 * deg[4];
-        let pairs = (0..=top / deg[4]).flat_map(|d5| (0..=(top - d5 * deg[4]) / deg[3]).map(move |d4| (d4, d5)));
+        let pairs =
+            (0..=top / deg[4]).flat_map(|d5| (0..=(top - d5 * deg[4]) / deg[3]).map(move |d4| (d4, d5)));
         for (d4, d5) in pairs {
             for d3 in 0..=(top - high(d4, d5)) / deg[2] {
                 let r = top - high(d4, d5) - d3 * deg[2];
@@ -58,7 +59,8 @@ impl Monos {
         (0..VARS).map(|i| e[i] as usize * self.deg[i]).sum()
     }
     pub fn find(&self, d: usize, e: &Exp) -> usize {
-        (self.start[d][(e[4] as usize * self.fourth + e[3] as usize) * self.width + e[2] as usize] + e[1] as u32) as usize
+        (self.start[d][(e[4] as usize * self.fourth + e[3] as usize) * self.width + e[2] as usize]
+            + e[1] as u32) as usize
     }
     pub fn count(&self, d: usize) -> usize {
         self.list[d].len()
