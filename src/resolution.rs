@@ -143,16 +143,16 @@ pub struct Image<const N: usize> {
     /// The columns that are no pivots.
     pub free: Vec<usize>,
     /// Row i: the entries in the columns `free`.
-    rest: Matrix<N>,
+    rest: Sparse<N>,
     /// Row i as a combination of the rows `from` of d_s.
-    combination: Matrix<N>,
+    combination: Sparse<N>,
     from: Vec<usize>,
 }
 
 impl<const N: usize> Image<N> {
     /// The image of 0, in a module with a basis of n elements.
     fn zero(n: usize) -> Self {
-        Self { pivots: Vec::new(), free: (0..n).collect(), rest: Matrix::new(0, 0), combination: Matrix::new(0, 0), from: Vec::new() }
+        Self { pivots: Vec::new(), free: (0..n).collect(), rest: Sparse::empty(), combination: Sparse::empty(), from: Vec::new() }
     }
 }
 
@@ -243,7 +243,10 @@ impl<const N: usize> Resolution<N> {
                             let mut f = Matrix::new(height, 1);
                             f.a[image.free[i]] = ring.one;
                             for (j, &c) in image.pivots.iter().enumerate() {
-                                f.a[c] = ring.neg(&image.rest.row(j)[i]);
+                                let row = image.rest.row(j);
+                                if let Ok(k) = row.binary_search_by_key(&(i as u32), |x| x.0) {
+                                    f.a[c] = ring.neg(&row[k].1);
+                                }
                             }
                             gens[s].push(t);
                             columns.push(f.clone());
@@ -296,7 +299,7 @@ impl<const N: usize> Resolution<N> {
                         rest.a[i * free.len() + j] = r[c];
                     }
                 }
-                let next = Image { pivots, free, rest, combination: u, from: image.free.clone() };
+                let next = Image { pivots, free, rest: Sparse::new(&rest), combination: Sparse::new(&u), from: image.free.clone() };
                 images[s - 1].push(std::mem::replace(&mut image, next));
                 d[s].push(sparse);
             }
@@ -473,12 +476,10 @@ fn correct<const N: usize>(
     let mut delta = Matrix::new(full.rows, width);
     let mut sum = vec![Sum::ZERO; width];
     for (i, &c) in image.pivots.iter().enumerate() {
-        for (a, &n) in image.rest.row(i).iter().zip(&image.free) {
-            if !zero(a) {
-                for (z, x) in sum.iter_mut().zip(full.row(n)) {
-                    if !zero(x) {
-                        z.add(a, x);
-                    }
+        for (n, a) in image.rest.row(i) {
+            for (z, x) in sum.iter_mut().zip(full.row(image.free[*n as usize])) {
+                if !zero(x) {
+                    z.add(a, x);
                 }
             }
         }
@@ -488,8 +489,8 @@ fn correct<const N: usize>(
             *x = ring.neg(x);
         }
         if let Some(r) = right {
-            for (a, &n) in image.combination.row(i).iter().zip(&image.from) {
-                subtract(ring, &mut value, &ring.neg(a), r.row(n));
+            for (n, a) in image.combination.row(i) {
+                subtract(ring, &mut value, &ring.neg(a), r.row(image.from[*n as usize]));
             }
         }
         for (j, x) in value.into_iter().enumerate() {
