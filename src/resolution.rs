@@ -115,6 +115,11 @@ pub fn parallel<T: Send>(threads: usize, n: usize, f: impl Fn(usize) -> T + Sync
     all.into_iter().map(|x| x.1).collect()
 }
 
+/// The number of threads for a step: 1 if the matrices are small.
+fn few(threads: usize, work: &[(Matrix, Matrix)]) -> usize {
+    if work.iter().map(|x| x.0.a.len()).sum::<usize>() < 100_000 { 1 } else { threads }
+}
+
 /// a - c b
 pub fn subtract(ring: Ring, a: &mut [u64], c: u64, b: &[u64]) {
     if c == 0 {
@@ -185,15 +190,19 @@ impl Resolution {
             for s in 1..=last {
                 let height = offsets(monos, &gens[s - 1], t).1;
                 let mut columns = Vec::new();
-                for (y, &g) in gens[s].iter().enumerate() {
-                    let (mut known, mut part) = known.next().unwrap();
+                let known: Vec<(Matrix, Matrix)> = known.by_ref().take(gens[s].len()).collect();
+                let solved = parallel(few(threads, &known), known.len(), |y| {
+                    let (mut known, mut part) = known[y].clone();
                     // The generators of X_{s-1} found in degree t: there are no lower terms on them.
                     for m in [&mut known, &mut part] {
                         m.a.resize(height * m.cols, 0);
                         m.rows = height;
                     }
-                    let (full, new) = correct(ring, monos, to_q, &image, known, None, t - g);
-                    delta[s][y].push(Value::new(ring, part, &new));
+                    let (full, new) = correct(ring, monos, to_q, &image, known, None, t - gens[s][y]);
+                    (full, Value::new(ring, part, &new))
+                });
+                for (y, (full, value)) in solved.into_iter().enumerate() {
+                    delta[s][y].push(value);
                     columns.push(full);
                 }
                 // The rows `free` are a basis of W_{s-1} modulo the image of d_{s-1}, on which d_s is injective.
@@ -315,19 +324,21 @@ impl Resolution {
                 let height = self.offsets(monos, s, u).1;
                 let starts = self.offsets(monos, s + a, u + b).0;
                 let mut columns = Vec::new();
-                for (y, &g) in self.gens[s + a].iter().enumerate().take_while(|(_, &g)| g <= u + b) {
-                    let (known, part) = known.next().unwrap();
-                    let at = starts[y];
-                    let right = (s > 0 && u > 0).then(|| {
-                        let width = monos.count(u + b - g);
-                        out[s - 1][u].times(ring, &self.d[s + a][u + b], at, at + width)
-                    });
-                    let (mut full, mut new) = correct(ring, monos, to_q, &self.images[s][u], known, right.as_ref(), u + b - g);
+                let known: Vec<(Matrix, Matrix)> = known.by_ref().take(starts.len()).collect();
+                let solved = parallel(few(threads, &known), known.len(), |y| {
+                    let (known, part) = known[y].clone();
+                    let degree = u + b - self.gens[s + a][y];
+                    let right = (s > 0 && u > 0)
+                        .then(|| out[s - 1][u].times(ring, &self.d[s + a][u + b], starts[y], starts[y] + monos.count(degree)));
+                    let (mut full, mut new) = correct(ring, monos, to_q, &self.images[s][u], known, right.as_ref(), degree);
                     if s == 0 && u == 0 {
-                        full.a.copy_from_slice(&cocycle[at..at + full.cols]);
+                        full.a.copy_from_slice(&cocycle[starts[y]..starts[y] + full.cols]);
                         new.a.copy_from_slice(&full.a);
                     }
-                    values[s][y].push(Value::new(ring, part, &new));
+                    (full, Value::new(ring, part, &new))
+                });
+                for (y, (full, value)) in solved.into_iter().enumerate() {
+                    values[s][y].push(value);
                     columns.push(full);
                 }
                 let width = columns.iter().map(|c| c.cols).sum();
