@@ -279,3 +279,9 @@ pub fn map_in_q(
     let right = change(monos, &changes[1], &res.gens[to.0], to.1);
     left.times(ring, m).times(ring, &right)
 }
+
+/// An element of W_s given in the basis q^J x, in the basis l^E x.
+pub fn in_l(ring: Ring, monos: &Monos, res: &Resolution, changes: &[Vec<Vec<Poly>>; 2], v: &[u64], s: usize, t: usize) -> Vec<u64> {
+    let m = Matrix { rows: 1, cols: v.len(), a: v.to_vec() };
+    m.times(ring, &change(monos, &changes[0], &res.gens[s], t)).a
+}

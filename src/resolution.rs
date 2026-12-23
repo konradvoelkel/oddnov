@@ -204,12 +204,12 @@ impl Resolution {
         Self { top, gens, d, images }
     }
 
-    /// The chain map W_s -> W_{s+a}, degree u -> u + b, that lifts 1 -> y for a generator y of X_a of degree b
-    /// with d(y) = 0. By s and u, for u + b <= top.
+    /// The chain map W_s -> W_{s+a}, degree u -> u + b, that sends 1 to a cocycle of A⊗X_a of degree b (in the
+    /// basis l^E x). By s and u, for u + b <= top.
     pub fn chain_map(
-        &self, ring: Ring, monos: &Monos, unit: &[Vec<Vec<Term>>], to_q: &[Vec<Poly>], a: usize, generator: usize,
+        &self, ring: Ring, monos: &Monos, unit: &[Vec<Vec<Term>>], to_q: &[Vec<Poly>], a: usize, b: usize,
+        cocycle: &[u64],
     ) -> Vec<Vec<Matrix>> {
-        let b = self.gens[a][generator];
         let mut out: Vec<Vec<Matrix>> = Vec::new();
         for s in 0..self.gens.len() - a - 1 {
             let mut phi: Vec<Matrix> = Vec::new();
@@ -222,7 +222,6 @@ impl Resolution {
                     // The source begins in degree 0; degrees below g - b have no values.
                     let h = g.saturating_sub(b);
                     let excess = b.saturating_sub(g);
-                    assert!(excess == 0 || self.gens[s].is_empty() || s > 0);
                     let known = lower_terms_shifted(ring, monos, unit, &self.gens[s], &values[y], h, excess, u, &start, height);
                     let at = self.offsets(monos, s + a, u + b).0[y];
                     let right = (s > 0 && u > 0).then(|| {
@@ -236,11 +235,8 @@ impl Resolution {
                     });
                     let (mut full, mut new) = correct(ring, monos, to_q, &self.images[s][u], known, right.as_ref(), u + b - g);
                     if s == 0 && u == 0 {
-                        let c = u64::from(y == generator);
-                        if g == b {
-                            full.a[0] = c;
-                            new.a[0] = c;
-                        }
+                        full.a.copy_from_slice(&cocycle[at..at + full.cols]);
+                        new.a.copy_from_slice(&full.a);
                     }
                     values[y].push(new);
                     columns.push(full);

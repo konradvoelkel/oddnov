@@ -1,0 +1,10 @@
+# Signs: the sources give the differentials up to a sign. The one of d5(x_96) is fixed by
+# alpha_1 x_96 = beta_1 eta_3 up to a sign; the others are chosen.
+5 34.2:1 -> 33.7:1          # Toda: d5(beta_{3/3}) = alpha_1 beta_1^3, Ravenel 4.4.22
+5 57.3:1 -> 56.8:1          # d5(eta_1) = beta_1^3 beta_2, Ravenel p. 280
+5 58.2:1 -> 57.7:1          # d5(beta_4) = alpha_1 beta_1^2 beta_{3/3}, Ravenel p. 280
+9 61.3:1 -> 60.12:1         # d9(alpha_1 beta_4) = beta_1^6, Ravenel p. 280
+5 89.3:1 -> 88.8:1,1        # d5(eta_3) = beta_1 beta_2^3, Ravenel Theorem 7.5.3 (list O, stem 88) and p. 281
+5 96.4:1 -> 95.9:2          # d5(x_96) = beta_1^2 x_75, Belmont-Shimomura, Table 1 and Lemma 3.4
+5 105.3:1 -> 104.8:1,0      # d5(eta_4) = beta_1^3 beta_5, Ravenel Theorem 7.5.3 (list O, stem 104)
+5 106.2:0,1 ->? 105.7:1     # d5(beta_{9/9}) = alpha_1 beta_{3/3}^3, Ravenel Theorem 7.5.3 (list O, stem 105); rank only

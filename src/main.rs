@@ -1,9 +1,11 @@
-//! oddnov P T [R]: the algebraic Novikov spectral sequence at an odd prime P up to internal degree 2(P-1)T,
-//! and Ext over BP_*BP with multiplication by P, alpha_1 and beta_1.
+//! oddnov P T [R [STEM.S ...]]: the algebraic Novikov spectral sequence at an odd prime P up to internal degree 2(P-1)T,
+//! and Ext over BP_*BP with multiplication by P, alpha_1, beta_1 and the classes in the given stems and lines
+//! (all elements of the basis there). R = 0 stands for the largest R possible.
 //! Output, one line each:
 //!   E s t k stem filtration name [r k' name']   an element of E_2, and its differential d_r if it has one
 //!   G s t stem exponents                        Ext^{s,2(P-1)t} = sum of Z/P^e
-//!   P, A, B s t name : c name + ...             P, alpha_1, beta_1 times an element of E_infinity in Ext
+//!   P s t name : c name + ...                   P times an element of E_infinity, in Ext
+//!   M by s t name : c name + ...                the same for the class `by`
 mod mono;
 mod novikov;
 mod resolution;
@@ -14,10 +16,11 @@ use std::time::Instant;
 use novikov::Boundaries;
 
 fn main() {
-    let args: Vec<u64> = std::env::args().skip(1).map(|a| a.parse().expect("a number")).collect();
+    let text: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<u64> = text.iter().take(3).map(|a| a.parse().expect("a number")).collect();
     let (p, top) = (args[0], args[1] as usize);
     let most = (1..).take_while(|&r| p.checked_pow(r).is_some_and(|m| m < 1 << 56)).last().unwrap();
-    let ring = ring::Ring::new(p, args.get(2).map_or(most, |&r| r as u32));
+    let ring = ring::Ring::new(p, args.get(2).filter(|&&r| r > 0).map_or(most, |&r| r as u32));
     let q = 2 * (p as usize - 1);
     let clock = Instant::now();
     let time = |what: &str| eprintln!("{:8.1}s {what}", clock.elapsed().as_secs_f64());
@@ -86,25 +89,39 @@ fn main() {
         all.push(row);
     }
     time("spectral sequence and groups");
-    for (letter, a, b) in [("A", 1, 1), ("B", 2, p as usize)] {
-        let generator = res.gens[a].iter().position(|&g| g == b).unwrap();
-        let map = res.chain_map(ring, &monos, &unit, &changes[1], a, generator);
-        for t in 1..=top - b {
-            for s in 1..map.len() {
-                let from = &all[t][s];
-                if from.permanent.is_empty() {
-                    continue;
-                }
-                let m = novikov::map_in_q(ring, &monos, &res, &changes, &map[s][t], (s, t), (s + a, t + b));
-                for (k, j, z) in &from.permanent {
-                    let v = resolution::Matrix { rows: 1, cols: z.len(), a: z.clone() }.times(ring, &m).a;
-                    let y = novikov::class_of(ring, &all[t + b][s + a - 1], &all[t + b][s + a], *k, v);
-                    let to = &all[t + b][s + a].permanent;
-                    print(ring, letter, s, t, &name(s, t, *k, bases[s][t][*j]), &y, |i| name(s + a, t + b, to[i].0, bases[s + a][t + b][to[i].1]));
+    let mut by = vec![(1, 1), (2, p as usize)];
+    for x in text.iter().skip(3) {
+        let (n, s) = x.split_once('.').expect("STEM.S");
+        let (n, s): (usize, usize) = (n.parse().unwrap(), s.parse().unwrap());
+        assert!((n + s) % q == 0, "no class in this degree");
+        by.push((s, (n + s) / q));
+    }
+    for (a, b) in by {
+        for (i, (k, j, z)) in all[b][a].permanent.iter().enumerate() {
+            if z.is_empty() || i > 0 && a == 1 {
+                continue;
+            }
+            let letter = format!("M {}", name(a, b, *k, bases[a][b][*j]));
+            let cocycle: Vec<u64> = z.iter().map(|&x| ring.mul(x, ring.pow(*k))).collect();
+            let cocycle = novikov::in_l(ring, &monos, &res, &changes, &cocycle, a, b);
+            let map = res.chain_map(ring, &monos, &unit, &changes[1], a, b, &cocycle);
+            for t in 1..=top - b {
+                for s in 1..map.len() {
+                    let from = &all[t][s];
+                    if from.permanent.is_empty() {
+                        continue;
+                    }
+                    let m = novikov::map_in_q(ring, &monos, &res, &changes, &map[s][t], (s, t), (s + a, t + b));
+                    for (k, j, z) in &from.permanent {
+                        let v = resolution::Matrix { rows: 1, cols: z.len(), a: z.clone() }.times(ring, &m).a;
+                        let y = novikov::class_of(ring, &all[t + b][s + a - 1], &all[t + b][s + a], *k, v);
+                        let to = &all[t + b][s + a].permanent;
+                        print(ring, &letter, s, t, &name(s, t, *k, bases[s][t][*j]), &y, |i| name(s + a, t + b, to[i].0, bases[s + a][t + b][to[i].1]));
+                    }
                 }
             }
+            time(&letter);
         }
-        time(&format!("multiplication {letter}"));
     }
 }
 
