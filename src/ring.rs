@@ -134,75 +134,63 @@ pub fn base_changes(ring: Ring, monos: &Monos, top: usize) -> [Vec<Vec<Poly>>; 2
 }
 
 /// A term c l^F t^G of eta_R(l)^E: the degree of F, the positions of F and G, c.
+#[derive(Clone, Copy)]
 pub struct Term {
-    pub f_degree: usize,
-    pub f: usize,
-    pub g: usize,
+    pub f_degree: u16,
+    pub f: u16,
+    pub g: u16,
     pub c: u64,
 }
 
-/// eta_R(l_n) = sum_{0<=i<=n} l_i t_{n-i}^{p^i}. By degree and monomial E: the terms of eta_R(l)^E
-/// other than t^E; in all of them F has positive degree.
+/// eta_R(l_n) = sum_{0<=i<=n} l_i t_{n-i}^{p^i}. By degree and monomial E: the terms of eta_R(l)^E, sorted, the
+/// first being t^E.
 pub fn right_unit(ring: Ring, monos: &Monos, top: usize) -> Vec<Vec<Vec<Term>>> {
     let p = ring.p as usize;
-    type Two = HashMap<(Exp, Exp), u64>;
+    assert!(top < 1 << 16 && (0..=top).all(|d| monos.count(d) < 1 << 16));
     let one = [0u16; VARS];
-    let mut gens: Vec<Two> = Vec::new();
+    let mut gens: Vec<Vec<(Exp, Exp)>> = Vec::new();
     for n in 1..=VARS {
-        let mut g = Two::new();
-        g.insert((one, unit(n - 1, 1)), 1);
-        g.insert((unit(n - 1, 1), one), 1);
+        let mut g = vec![(one, unit(n - 1, 1)), (unit(n - 1, 1), one)];
         for i in 1..n {
             if monos.deg[n - 1] <= top {
-                g.insert((unit(i - 1, 1), unit(n - i - 1, p.pow(i as u32))), 1);
+                g.push((unit(i - 1, 1), unit(n - i - 1, p.pow(i as u32))));
             }
         }
         gens.push(g);
     }
-    let mut all: Vec<Vec<Two>> = Vec::new();
-    for d in 0..=top {
+    let mut all: Vec<Vec<Vec<Term>>> = vec![vec![vec![Term { f_degree: 0, f: 0, g: 0, c: 1 }]]];
+    for d in 1..=top {
         let mut row = Vec::new();
-        for e in &monos.list[d] {
-            row.push(match (0..VARS).find(|&i| e[i] > 0) {
-                None => Two::from([((one, one), 1)]),
-                Some(i) => {
-                    let mut f = *e;
-                    f[i] -= 1;
-                    let below = d - monos.deg[i];
-                    let mut c = Two::new();
-                    for ((a, b), x) in &all[below][monos.find(below, &f)] {
-                        for ((a2, b2), y) in &gens[i] {
-                            let z = c.entry((add(a, a2), add(b, b2))).or_insert(0);
-                            *z = ring.add(*z, ring.mul(*x, *y));
-                        }
-                    }
-                    c.retain(|_, x| *x != 0);
-                    c
+        for (position, e) in monos.list[d].iter().enumerate() {
+            let i = (0..VARS).find(|&i| e[i] > 0).unwrap();
+            let mut f = *e;
+            f[i] -= 1;
+            let below = d - monos.deg[i];
+            let factor = &all[below][monos.find(below, &f)];
+            let mut terms = Vec::with_capacity(factor.len() * gens[i].len());
+            for (a, b) in &gens[i] {
+                let more = monos.degree(a);
+                for x in factor {
+                    let old = x.f_degree as usize;
+                    let f = monos.find(old + more, &add(a, &monos.list[old][x.f as usize]));
+                    let g = monos.find(d - old - more, &add(b, &monos.list[below - old][x.g as usize]));
+                    terms.push(Term { f_degree: (old + more) as u16, f: f as u16, g: g as u16, c: x.c });
                 }
+            }
+            terms.sort_unstable_by_key(|t| (t.f_degree, t.f, t.g));
+            terms.dedup_by(|b, a| {
+                let same = (a.f_degree, a.f, a.g) == (b.f_degree, b.f, b.g);
+                if same {
+                    a.c = ring.add(a.c, b.c);
+                }
+                same
             });
+            terms.retain(|t| t.c != 0);
+            terms.shrink_to_fit();
+            assert!(terms[0].f_degree == 0 && terms[0].g as usize == position && terms[0].c == 1);
+            row.push(terms);
         }
         all.push(row);
     }
-    all.into_iter()
-        .enumerate()
-        .map(|(d, row)| {
-            row.into_iter()
-                .enumerate()
-                .map(|(i, two)| {
-                    let mut terms = Vec::new();
-                    for ((a, b), c) in two {
-                        let f_degree = monos.degree(&a);
-                        let g = monos.find(d - f_degree, &b);
-                        if f_degree == 0 {
-                            assert!(g == i && c == 1);
-                            continue;
-                        }
-                        terms.push(Term { f_degree, f: monos.find(f_degree, &a), g, c });
-                    }
-                    terms.sort_by_key(|t| (t.f_degree, t.f, t.g));
-                    terms
-                })
-                .collect()
-        })
-        .collect()
+    all
 }

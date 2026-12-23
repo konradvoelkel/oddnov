@@ -1,5 +1,5 @@
 //! The algebraic Novikov spectral sequence and the groups Ext over BP_*BP, one degree (s, t) at a time.
-use std::{collections::HashMap, rc::Rc};
+use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     mono::{length, Monos},
@@ -55,8 +55,8 @@ struct Run {
     low: usize,
     high: usize,
     shift: usize,
-    z: Rc<Vec<u64>>,
-    dz: Rc<Vec<u64>>,
+    z: Arc<Vec<u64>>,
+    dz: Arc<Vec<u64>>,
 }
 
 /// By the position of the first term.
@@ -67,8 +67,8 @@ impl Table {
     fn get(&self, to: usize, c: usize) -> Option<&Run> {
         self.0.get(c)?.iter().find(|r| r.low <= to && to <= r.high)
     }
-    fn insert(&mut self, to: usize, c: usize, k: usize, z: Rc<Vec<u64>>, dz: Rc<Vec<u64>>) {
-        let same = |r: &&mut Run| r.low == to + 1 && r.shift == to - k && Rc::ptr_eq(&r.z, &z) && Rc::ptr_eq(&r.dz, &dz);
+    fn insert(&mut self, to: usize, c: usize, k: usize, z: Arc<Vec<u64>>, dz: Arc<Vec<u64>>) {
+        let same = |r: &&mut Run| r.low == to + 1 && r.shift == to - k && r.dz == dz && r.z == z;
         match self.0[c].iter_mut().find(same) {
             Some(r) => r.low = to,
             None => self.0[c].push(Run { low: to, high: to, shift: to - k, z, dz }),
@@ -87,7 +87,7 @@ pub struct Boundaries {
     pub pairs: Vec<Pair>,
     /// Elements on which all differentials (of length <= R) vanish and that are no targets: filtration,
     /// position, and the cocycle p^k z.
-    pub permanent: Vec<(usize, usize, Rc<Vec<u64>>)>,
+    pub permanent: Vec<(usize, usize, Arc<Vec<u64>>)>,
 }
 
 /// The first of the entries with the least valuation.
@@ -144,14 +144,14 @@ pub fn differentials(
     let mut permanent = Vec::new();
     // By position: the element found in filtration k + 1. If it is divisible by p there, it is where the
     // reduction in filtration k starts; mostly nothing has to be done.
-    let mut above: Vec<Option<(Rc<Vec<u64>>, Rc<Vec<u64>>)>> = vec![None; m.rows];
+    let mut above: Vec<Option<(Arc<Vec<u64>>, Arc<Vec<u64>>)>> = vec![None; m.rows];
     for k in (0..top).rev() {
         for j in (0..m.rows).rev() {
             if length[j] > k || before.table.get(k, j).is_some() {
                 continue;
             }
             let start = above[j].take().filter(|(z, _)| z.iter().zip(length).all(|(&x, &l)| l <= k || ring.val(x) + k >= l));
-            let (mut z, mut dz) = start.unwrap_or_else(|| (Rc::new(unit_vector(j)), Rc::new(m.row(j).to_vec())));
+            let (mut z, mut dz) = start.unwrap_or_else(|| (Arc::new(unit_vector(j)), Arc::new(m.row(j).to_vec())));
             loop {
                 let Some((v, c)) = lead(ring, &dz) else {
                     above[j] = Some((z.clone(), dz));
@@ -162,8 +162,8 @@ pub fn differentials(
                 if to >= top {
                     let (bz, b) = echelon[c].as_ref().expect("the complex is exact modulo p");
                     let x = dz[c];
-                    subtract(ring, Rc::make_mut(&mut dz).as_mut_slice(), x, b);
-                    subtract(ring, Rc::make_mut(&mut z).as_mut_slice(), x, bz);
+                    subtract(ring, Arc::make_mut(&mut dz).as_mut_slice(), x, b);
+                    subtract(ring, Arc::make_mut(&mut z).as_mut_slice(), x, bz);
                 } else if let Some(b) = table.get(to, c) {
                     // p^k dz and p^(to - shift) b.dz have the same first term up to a unit.
                     let shift = ring.pow(to - b.shift - k);
@@ -172,8 +172,8 @@ pub fn differentials(
                         let y = b.dz[c] / ring.pow(b.shift);
                         ring.mul(x, ring.inv(y))
                     };
-                    subtract(ring, Rc::make_mut(&mut dz).as_mut_slice(), ring.mul(unit, shift), &b.dz);
-                    subtract(ring, Rc::make_mut(&mut z).as_mut_slice(), ring.mul(unit, shift), &b.z);
+                    subtract(ring, Arc::make_mut(&mut dz).as_mut_slice(), ring.mul(unit, shift), &b.dz);
+                    subtract(ring, Arc::make_mut(&mut z).as_mut_slice(), ring.mul(unit, shift), &b.z);
                 } else {
                     assert!(target_length[c] <= to, "a target that is not in I^k");
                     pairs.push(Pair { k, source: j, to, target: c });
@@ -185,7 +185,7 @@ pub fn differentials(
         }
     }
     // Only the boundaries are needed from here on.
-    let none = Rc::new(Vec::new());
+    let none = Arc::new(Vec::new());
     table.0.iter_mut().flatten().for_each(|x| x.z = none.clone());
     echelon.iter_mut().flatten().for_each(|x| x.0 = Vec::new());
     Boundaries { top, table, echelon, pairs, permanent }

@@ -1,13 +1,14 @@
 //! Monomials in x_1, x_2, x_3, x_4 with |x_i| = (p^i - 1)/(p - 1): degrees are divided by 2(p-1).
-use std::collections::HashMap;
-
 pub const VARS: usize = 4;
 pub type Exp = [u16; VARS];
 
 pub struct Monos {
     pub deg: [usize; VARS],
     pub list: Vec<Vec<Exp>>,
-    index: Vec<HashMap<Exp, u32>>,
+    /// By degree and by the exponents of x_4 and x_3: the position of the first monomial with these. The
+    /// next ones have the exponents 1, 2, .. of x_2.
+    start: Vec<Vec<u32>>,
+    width: usize,
 }
 
 impl Monos {
@@ -31,17 +32,28 @@ impl Monos {
                 }
             }
         }
-        let index = list
+        let width = top / deg[2] + 1;
+        let start = list
             .iter()
-            .map(|l| l.iter().enumerate().map(|(i, e)| (*e, i as u32)).collect())
+            .map(|l: &Vec<Exp>| {
+                let mut row = vec![u32::MAX; (top / deg[3] + 1) * width];
+                for (i, e) in l.iter().enumerate() {
+                    let at = &mut row[e[3] as usize * width + e[2] as usize];
+                    if *at == u32::MAX {
+                        *at = i as u32;
+                    }
+                    assert!(*at + e[1] as u32 == i as u32);
+                }
+                row
+            })
             .collect();
-        Self { deg, list, index }
+        Self { deg, list, start, width }
     }
     pub fn degree(&self, e: &Exp) -> usize {
         (0..VARS).map(|i| e[i] as usize * self.deg[i]).sum()
     }
     pub fn find(&self, d: usize, e: &Exp) -> usize {
-        self.index[d][e] as usize
+        (self.start[d][e[3] as usize * self.width + e[2] as usize] + e[1] as u32) as usize
     }
     pub fn count(&self, d: usize) -> usize {
         self.list[d].len()
