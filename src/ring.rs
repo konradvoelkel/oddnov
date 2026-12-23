@@ -3,75 +3,325 @@ use std::collections::HashMap;
 
 use crate::mono::{add, Exp, Monos, VARS};
 
+/// An integer modulo p^R in Montgomery form, x 2^(64 N) mod p^R, the lowest word first. The valuation and the
+/// exact division by a power of p can be read off this form as well as off x.
+pub type Int<const N: usize> = [u64; N];
+
+/// A sum of products, below 2^(128 N): the lower and the upper half.
 #[derive(Clone, Copy)]
-pub struct Ring {
-    pub p: u64,
-    pub r: u32,
-    pub m: u64,
+pub struct Sum<const N: usize>(Int<N>, Int<N>);
+
+pub const fn zero<const N: usize>(x: &Int<N>) -> bool {
+    let mut i = 0;
+    while i < N {
+        if x[i] != 0 {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
-impl Ring {
+impl<const N: usize> Sum<N> {
+    pub const ZERO: Self = Self([0; N], [0; N]);
+    /// Adds a b.
+    #[inline(always)]
+    pub fn add(&mut self, a: &Int<N>, b: &Int<N>) {
+        for i in 0..N {
+            let mut carry = 0u64;
+            for j in 0..N {
+                let at = if i + j < N { &mut self.0[i + j] } else { &mut self.1[i + j - N] };
+                let x = a[i] as u128 * b[j] as u128 + *at as u128 + carry as u128;
+                *at = x as u64;
+                carry = (x >> 64) as u64;
+            }
+            let mut k = i;
+            while carry != 0 {
+                let (x, over) = self.1[k].overflowing_add(carry);
+                self.1[k] = x;
+                carry = over as u64;
+                k += 1;
+            }
+        }
+    }
+}
+
+/// The integers modulo p^R, p^R < 2^(64 N - 16), so that a sum of 2^16 products can be reduced at once.
+#[derive(Clone, Copy)]
+pub struct Ring<const N: usize> {
+    pub p: u64,
+    pub r: u32,
+    m: Int<N>,
+    /// -1/m modulo 2^64.
+    negative: u64,
+    /// 1 and 2^(128 N) modulo p^R: the forms of 1 and of 2^(64 N).
+    pub one: Int<N>,
+    square: Int<N>,
+    /// 2^(128 N) modulo p, and 2^64 modulo p.
+    square_mod_p: u64,
+    word_mod_p: u64,
+    /// By e: the form of p^e, and 1/p^e modulo 2^(64 N).
+    powers: &'static [Int<N>],
+    inverses: &'static [Int<N>],
+    /// The integers modulo p, p^2, ..
+    smaller: &'static [Ring<N>],
+}
+
+fn less<const N: usize>(a: &Int<N>, b: &Int<N>) -> bool {
+    (0..N).rev().find(|&i| a[i] != b[i]).is_some_and(|i| a[i] < b[i])
+}
+
+/// The product modulo 2^(64 N).
+fn low_product<const N: usize>(a: &Int<N>, b: &Int<N>) -> Int<N> {
+    let mut out = [0; N];
+    for i in 0..N {
+        let mut carry = 0u64;
+        for j in 0..N - i {
+            let x = a[i] as u128 * b[j] as u128 + out[i + j] as u128 + carry as u128;
+            out[i + j] = x as u64;
+            carry = (x >> 64) as u64;
+        }
+    }
+    out
+}
+
+impl<const N: usize> Ring<N> {
+    /// The largest R that fits.
+    pub fn most(p: u64) -> u32 {
+        ((64 * N - 16) as f64 / (p as f64).log2()) as u32
+    }
     pub fn new(p: u64, r: u32) -> Self {
-        let m = p.checked_pow(r).expect("p^R too large");
-        assert!(m < 1 << 56, "p^R must be below 2^56");
-        Self { p, r, m }
+        assert!(r > 0 && r <= Self::most(p), "p^R is too large");
+        let mut smaller: Vec<Ring<N>> = Vec::new();
+        let mut m = [0; N];
+        m[0] = 1;
+        let mut base = [0; N];
+        base[0] = p;
+        // 1/p modulo 2^(64 N), by Newton's iteration.
+        let mut inverse = [0; N];
+        inverse[0] = 1;
+        for _ in 0..(64 * N).ilog2() + 2 {
+            let mut two = low_product(&inverse, &base).map(|x| !x);
+            for (i, x) in two.iter_mut().enumerate() {
+                // 2 - x = !x + 3
+                *x = x.wrapping_add(if i == 0 { 3 } else { 0 });
+            }
+            if N > 1 && two[0] < 3 {
+                for x in &mut two[1..] {
+                    *x = x.wrapping_add(1);
+                    if *x != 0 {
+                        break;
+                    }
+                }
+            }
+            inverse = low_product(&inverse, &two);
+        }
+        let mut unit = [0; N];
+        unit[0] = 1;
+        assert!(low_product(&inverse, &base) == unit);
+        let mut inverses = vec![unit];
+        for e in 1..=r as usize {
+            inverses.push(low_product(&inverses[e - 1], &inverse));
+        }
+        let inverses: &'static [Int<N>] = inverses.leak();
+        for r in 1..=r {
+            m = low_product(&m, &base);
+            let mut n = 1u64;
+            for _ in 0..6 {
+                n = n.wrapping_mul(2u64.wrapping_sub(m[0].wrapping_mul(n)));
+            }
+            let mut ring = Self {
+                p, r, m, negative: n.wrapping_neg(), one: unit, square: unit, square_mod_p: 0,
+                word_mod_p: ((1u128 << 64) % p as u128) as u64, powers: &[], inverses, smaller: &[],
+            };
+            for i in 0..128 * N {
+                if i == 64 * N {
+                    ring.one = ring.square;
+                }
+                ring.square = ring.add(ring.square, ring.square);
+            }
+            ring.square_mod_p = ring.rest(&ring.square);
+            let step = ring.of(p);
+            let mut powers = vec![ring.one];
+            for e in 1..r as usize {
+                powers.push(ring.mul(&powers[e - 1], &step));
+            }
+            ring.powers = powers.leak();
+            smaller.push(ring);
+        }
+        let smaller: &'static [Ring<N>] = smaller.leak();
+        Self { smaller, ..smaller[r as usize - 1] }
     }
-    pub fn mul(&self, a: u64, b: u64) -> u64 {
-        (a as u128 * b as u128 % self.m as u128) as u64
+    /// The integers modulo p^r, for r <= R.
+    pub fn smaller(&self, r: usize) -> Self {
+        self.smaller[r - 1]
     }
-    pub fn add(&self, a: u64, b: u64) -> u64 {
-        (a + b) % self.m
+    /// The class modulo p^r of a number modulo p^R.
+    pub fn restrict(&self, x: &Int<N>) -> Int<N> {
+        self.mul(&self.value(&Sum(*x, [0; N])), &self.square)
     }
-    pub fn neg(&self, a: u64) -> u64 {
-        (self.m - a) % self.m
+    /// The integer as an element.
+    pub fn of(&self, x: u64) -> Int<N> {
+        let mut y = [0; N];
+        y[0] = x;
+        self.mul(&y, &self.square)
     }
-    /// Writes the sums modulo p^R to `to` and sets them to 0.
-    pub fn reduce(&self, sum: &mut [u128], to: &mut [u64]) {
+    /// The element modulo a small number n that divides p^R.
+    pub fn plain(&self, x: &Int<N>, n: u64) -> u64 {
+        self.value(&Sum(*x, [0; N])).iter().rev().fold(0u128, |a, &w| ((a << 64) + w as u128) % n as u128) as u64
+    }
+    /// The form of a sum of products of forms.
+    #[inline(always)]
+    pub fn value(&self, sum: &Sum<N>) -> Int<N> {
+        let Sum(mut low, mut high) = *sum;
+        for i in 0..N {
+            let q = low[i].wrapping_mul(self.negative);
+            let mut carry = 0u64;
+            for j in 0..N {
+                let at = if i + j < N { &mut low[i + j] } else { &mut high[i + j - N] };
+                let x = q as u128 * self.m[j] as u128 + *at as u128 + carry as u128;
+                *at = x as u64;
+                carry = (x >> 64) as u64;
+            }
+            let mut k = i;
+            while carry != 0 {
+                let (x, over) = high[k].overflowing_add(carry);
+                high[k] = x;
+                carry = over as u64;
+                k += 1;
+            }
+        }
+        self.once(high)
+    }
+    /// x or x - m
+    #[inline(always)]
+    fn once(&self, mut x: Int<N>) -> Int<N> {
+        if !less(&x, &self.m) {
+            let mut borrow = false;
+            for i in 0..N {
+                let (a, b) = x[i].overflowing_sub(self.m[i]);
+                let (a, c) = a.overflowing_sub(borrow as u64);
+                x[i] = a;
+                borrow = b | c;
+            }
+        }
+        x
+    }
+    #[inline(always)]
+    pub fn mul(&self, a: &Int<N>, b: &Int<N>) -> Int<N> {
+        let mut sum = Sum::ZERO;
+        sum.add(a, b);
+        self.value(&sum)
+    }
+    #[inline(always)]
+    pub fn add(&self, mut a: Int<N>, b: Int<N>) -> Int<N> {
+        let mut carry = false;
+        for i in 0..N {
+            let (x, c) = a[i].overflowing_add(b[i]);
+            let (x, d) = x.overflowing_add(carry as u64);
+            a[i] = x;
+            carry = c | d;
+        }
+        self.once(a)
+    }
+    pub fn neg(&self, a: &Int<N>) -> Int<N> {
+        if zero(a) {
+            return *a;
+        }
+        let mut x = self.m;
+        let mut borrow = false;
+        for i in 0..N {
+            let (y, b) = x[i].overflowing_sub(a[i]);
+            let (y, c) = y.overflowing_sub(borrow as u64);
+            x[i] = y;
+            borrow = b | c;
+        }
+        x
+    }
+    /// Writes the values of the sums to `to` and sets them to 0.
+    pub fn reduce(&self, sum: &mut [Sum<N>], to: &mut [Int<N>]) {
         for (s, z) in sum.iter_mut().zip(to) {
-            *z = if *s == 0 { 0 } else { (*s % self.m as u128) as u64 };
-            *s = 0;
+            if zero(&s.0) && zero(&s.1) {
+                *z = [0; N];
+            } else {
+                *z = self.value(s);
+                *s = Sum::ZERO;
+            }
         }
     }
     /// p^e, zero for e >= R.
-    pub fn pow(&self, e: usize) -> u64 {
-        if e >= self.r as usize { 0 } else { self.p.pow(e as u32) }
+    pub fn pow(&self, e: usize) -> Int<N> {
+        self.powers.get(e).copied().unwrap_or([0; N])
+    }
+    /// The form modulo p.
+    #[inline(always)]
+    fn rest(&self, a: &Int<N>) -> u64 {
+        let mut x = 0u64;
+        for &w in a.iter().rev() {
+            x = (x * self.word_mod_p + w % self.p) % self.p;
+        }
+        x
+    }
+    #[inline(always)]
+    pub fn unit(&self, a: &Int<N>) -> bool {
+        self.rest(a) != 0
     }
     /// The valuation, R for zero.
-    pub fn val(&self, mut a: u64) -> usize {
-        if a == 0 {
+    pub fn val(&self, a: &Int<N>) -> usize {
+        if zero(a) {
             return self.r as usize;
         }
+        let mut a = *a;
         let mut v = 0;
-        while a % self.p == 0 {
-            a /= self.p;
+        while !self.unit(&a) {
+            a = low_product(&a, &self.inverses[1]);
             v += 1;
         }
         v
     }
-    /// The inverse of a unit.
-    pub fn inv(&self, a: u64) -> u64 {
-        let (mut r0, mut r1, mut s0, mut s1) = (self.m as i128, a as i128, 0i128, 1i128);
-        while r1 != 0 {
-            let q = r0 / r1;
-            (r0, r1) = (r1, r0 - q * r1);
-            (s0, s1) = (s1, s0 - q * s1);
+    /// a / p^e, for e at most the valuation of a.
+    pub fn divide(&self, a: &Int<N>, e: usize) -> Int<N> {
+        if e >= self.r as usize {
+            assert!(zero(a));
+            return *a;
         }
-        assert_eq!(r0, 1, "not a unit");
-        s0.rem_euclid(self.m as i128) as u64
+        low_product(a, &self.inverses[e])
+    }
+    /// The inverse of a unit.
+    pub fn inv(&self, a: &Int<N>) -> Int<N> {
+        let first = self.rest(a);
+        assert!(first != 0, "not a unit");
+        let (mut power, mut base, mut e) = (1, first, self.p - 2);
+        while e > 0 {
+            if e & 1 == 1 {
+                power = power * base % self.p;
+            }
+            base = base * base % self.p;
+            e >>= 1;
+        }
+        let mut x = [0; N];
+        x[0] = power * self.square_mod_p % self.p;
+        let two = self.add(self.one, self.one);
+        let mut digits = 1;
+        while digits < self.r {
+            x = self.mul(&x, &self.add(two, self.neg(&self.mul(a, &x))));
+            digits *= 2;
+        }
+        x
     }
 }
 
-pub type Poly = HashMap<Exp, u64>;
+pub type Poly<const N: usize> = HashMap<Exp, Int<N>>;
 
-fn times(ring: Ring, a: &Poly, b: &Poly) -> Poly {
+fn times<const N: usize>(ring: Ring<N>, a: &Poly<N>, b: &Poly<N>) -> Poly<N> {
     let mut c = Poly::new();
     for (e, x) in a {
         for (f, y) in b {
-            let z = c.entry(add(e, f)).or_insert(0);
-            *z = ring.add(*z, ring.mul(*x, *y));
+            let z = c.entry(add(e, f)).or_insert([0; N]);
+            *z = ring.add(*z, ring.mul(x, y));
         }
     }
-    c.retain(|_, x| *x != 0);
+    c.retain(|_, x| !zero(x));
     c
 }
 
@@ -82,13 +332,13 @@ fn unit(i: usize, k: usize) -> Exp {
 }
 
 /// Images of the monomials of all degrees under x_n -> gens[n-1].
-fn substitute(ring: Ring, monos: &Monos, top: usize, gens: &[Poly; VARS]) -> Vec<Vec<Poly>> {
-    let mut out: Vec<Vec<Poly>> = Vec::new();
+fn substitute<const N: usize>(ring: Ring<N>, monos: &Monos, top: usize, gens: &[Poly<N>; VARS]) -> Vec<Vec<Poly<N>>> {
+    let mut out: Vec<Vec<Poly<N>>> = Vec::new();
     for d in 0..=top {
         let row = monos.list[d]
             .iter()
             .map(|e| match (0..VARS).find(|&i| e[i] > 0) {
-                None => Poly::from([([0; VARS], 1)]),
+                None => Poly::from([([0; VARS], ring.one)]),
                 Some(i) => {
                     let mut f = *e;
                     f[i] -= 1;
@@ -105,34 +355,34 @@ fn substitute(ring: Ring, monos: &Monos, top: usize, gens: &[Poly; VARS]) -> Vec
 /// By degree and monomial: q^J in terms of the l (first) and l^J in terms of the q (second).
 /// p l_n = sum_{i<n} l_i v_{n-i}^{p^i} (Hazewinkel) and q_n = v_n / p give
 /// l_n = q_n + sum_{0<i<n} p^{p^i - 1} l_i q_{n-i}^{p^i}.
-pub fn base_changes(ring: Ring, monos: &Monos, top: usize) -> [Vec<Vec<Poly>>; 2] {
+pub fn base_changes<const N: usize>(ring: Ring<N>, monos: &Monos, top: usize) -> [Vec<Vec<Poly<N>>>; 2] {
     let p = ring.p as usize;
-    let mut q: [Poly; VARS] = Default::default();
-    let mut l: [Poly; VARS] = Default::default();
+    let mut q: [Poly<N>; VARS] = Default::default();
+    let mut l: [Poly<N>; VARS] = Default::default();
     for n in 1..=VARS {
-        q[n - 1].insert(unit(n - 1, 1), 1);
-        l[n - 1].insert(unit(n - 1, 1), 1);
+        q[n - 1].insert(unit(n - 1, 1), ring.one);
+        l[n - 1].insert(unit(n - 1, 1), ring.one);
         for i in 1..n {
             let c = ring.pow(p.pow(i as u32) - 1);
             // The terms with c = 0 modulo p^R are not needed.
-            if c == 0 || monos.deg[n - 1] > top {
+            if zero(&c) || monos.deg[n - 1] > top {
                 continue;
             }
-            let mut a = Poly::from([(unit(i - 1, 1), ring.neg(c))]);
+            let mut a = Poly::from([(unit(i - 1, 1), ring.neg(&c))]);
             for _ in 0..p.pow(i as u32) {
                 a = times(ring, &a, &q[n - i - 1]);
             }
             for (e, x) in a {
-                let z = q[n - 1].entry(e).or_insert(0);
+                let z = q[n - 1].entry(e).or_insert([0; N]);
                 *z = ring.add(*z, x);
             }
             let mut b = l[i - 1].clone();
             for x in b.values_mut() {
-                *x = ring.mul(*x, c);
+                *x = ring.mul(x, &c);
             }
-            let b = times(ring, &b, &Poly::from([(unit(n - i - 1, p.pow(i as u32)), 1)]));
+            let b = times(ring, &b, &Poly::from([(unit(n - i - 1, p.pow(i as u32)), ring.one)]));
             for (e, x) in b {
-                let z = l[n - 1].entry(e).or_insert(0);
+                let z = l[n - 1].entry(e).or_insert([0; N]);
                 *z = ring.add(*z, x);
             }
         }
@@ -142,27 +392,27 @@ pub fn base_changes(ring: Ring, monos: &Monos, top: usize) -> [Vec<Vec<Poly>>; 2
 
 /// A term c l^F t^G of eta_R(l)^E: the degree of F, the positions of F and G, c.
 #[derive(Clone, Copy)]
-pub struct Term {
+pub struct Term<const N: usize> {
     pub f_degree: u16,
     pub f: u16,
     pub g: u16,
-    pub c: u64,
+    pub c: Int<N>,
 }
 
-pub struct Unit {
+pub struct Unit<const N: usize> {
     /// By degree and monomial E without l_1: the terms of eta_R(l)^E, sorted, the first being t^E. (Empty for the
     /// other monomials: eta_R(l_1)^a = (l_1 + t_1)^a.)
-    pub terms: Vec<Vec<Vec<Term>>>,
+    pub terms: Vec<Vec<Vec<Term<N>>>>,
     /// The binomial coefficients modulo p^R.
-    pub binomial: Vec<Vec<u64>>,
+    pub binomial: Vec<Vec<Int<N>>>,
 }
 
 /// eta_R(l_n) = sum_{0<=i<=n} l_i t_{n-i}^{p^i}.
-pub fn right_unit(ring: Ring, monos: &Monos, top: usize) -> Unit {
-    let mut binomial: Vec<Vec<u64>> = vec![vec![1]];
+pub fn right_unit<const N: usize>(ring: Ring<N>, monos: &Monos, top: usize) -> Unit<N> {
+    let mut binomial: Vec<Vec<Int<N>>> = vec![vec![ring.one]];
     for a in 1..=top {
         let old = &binomial[a - 1];
-        binomial.push((0..=a).map(|i| ring.add(if i > 0 { old[i - 1] } else { 0 }, if i < a { old[i] } else { 0 })).collect());
+        binomial.push((0..=a).map(|i| ring.add(if i > 0 { old[i - 1] } else { [0; N] }, if i < a { old[i] } else { [0; N] })).collect());
     }
     let p = ring.p as usize;
     assert!(top < 1 << 16 && (0..=top).all(|d| monos.count(d) < 1 << 16));
@@ -177,7 +427,7 @@ pub fn right_unit(ring: Ring, monos: &Monos, top: usize) -> Unit {
         }
         gens.push(g);
     }
-    let mut all: Vec<Vec<Vec<Term>>> = vec![vec![vec![Term { f_degree: 0, f: 0, g: 0, c: 1 }]]];
+    let mut all: Vec<Vec<Vec<Term<N>>>> = vec![vec![vec![Term { f_degree: 0, f: 0, g: 0, c: ring.one }]]];
     for d in 1..=top {
         let mut row = Vec::new();
         for (position, e) in monos.list[d].iter().enumerate() {
@@ -208,11 +458,11 @@ pub fn right_unit(ring: Ring, monos: &Monos, top: usize) -> Unit {
                 }
                 same
             });
-            terms.retain(|t| t.c != 0);
+            terms.retain(|t| !zero(&t.c));
             terms.shrink_to_fit();
-            // Sums of so many products below 2^112 fit into 128 bits.
+            // So many products can be summed up before a reduction.
             assert!(terms.len() + top < 1 << 16);
-            assert!(terms[0].f_degree == 0 && terms[0].g as usize == position && terms[0].c == 1);
+            assert!(terms[0].f_degree == 0 && terms[0].g as usize == position && terms[0].c == ring.one);
             row.push(terms);
         }
         all.push(row);

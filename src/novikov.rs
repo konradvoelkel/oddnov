@@ -4,7 +4,7 @@ use std::{collections::HashMap, sync::Arc};
 use crate::{
     mono::{length, Monos},
     resolution::{subtract, Matrix, Resolution, Sparse},
-    ring::{Poly, Ring},
+    ring::{zero, Int, Poly, Ring},
 };
 
 /// The basis q^J x of W_s in degree t: the generator, the position of J, |J|.
@@ -17,7 +17,7 @@ pub fn basis(monos: &Monos, gens: &[usize], t: usize) -> Vec<(usize, usize, usiz
 }
 
 /// The block matrix of a change of coordinates.
-fn change(monos: &Monos, table: &[Vec<Poly>], gens: &[usize], t: usize) -> Matrix {
+fn change<const N: usize>(monos: &Monos, table: &[Vec<Poly<N>>], gens: &[usize], t: usize) -> Matrix<N> {
     let n = basis(monos, gens, t).len();
     let mut m = Matrix::new(n, n);
     let mut at = 0;
@@ -34,7 +34,7 @@ fn change(monos: &Monos, table: &[Vec<Poly>], gens: &[usize], t: usize) -> Matri
 }
 
 /// d: W_s -> W_{s+1} in the bases q^J x.
-pub fn in_q(ring: Ring, monos: &Monos, res: &Resolution, changes: &[Vec<Vec<Poly>>; 2], s: usize, t: usize) -> Matrix {
+pub fn in_q<const N: usize>(ring: Ring<N>, monos: &Monos, res: &Resolution<N>, changes: &[Vec<Vec<Poly<N>>>; 2], s: usize, t: usize) -> Matrix<N> {
     let left = change(monos, &changes[0], &res.gens[s], t);
     let right = change(monos, &changes[1], &res.gens[s + 1], t);
     left.times_sparse(ring, &res.d[s + 1][t]).times(ring, &right)
@@ -51,24 +51,23 @@ pub struct Pair {
 
 /// The elements p^k z, whose p^k dz have their first term in the filtrations `to` from `low` to `high`,
 /// k = to - shift. Multiplication by v_0 = p mostly does nothing else, so there are few of these.
-struct Run {
+struct Run<const N: usize> {
     low: usize,
     high: usize,
     shift: usize,
-    z: Arc<Vec<u64>>,
-    dz: Arc<Vec<u64>>,
+    z: Arc<Vec<Int<N>>>,
+    dz: Arc<Vec<Int<N>>>,
 }
 
 /// By the position of the first term.
-#[derive(Default)]
-struct Table(Vec<Vec<Run>>);
+struct Table<const N: usize>(Vec<Vec<Run<N>>>);
 
-impl Table {
-    fn get(&self, to: usize, c: usize) -> Option<&Run> {
+impl<const N: usize> Table<N> {
+    fn get(&self, to: usize, c: usize) -> Option<&Run<N>> {
         self.0.get(c)?.iter().find(|r| r.low <= to && to <= r.high)
     }
-    fn insert(&mut self, to: usize, c: usize, k: usize, z: Arc<Vec<u64>>, dz: Arc<Vec<u64>>) {
-        let same = |r: &&mut Run| r.low == to + 1 && r.shift == to - k && (Arc::ptr_eq(&r.dz, &dz) || r.dz == dz) && (Arc::ptr_eq(&r.z, &z) || r.z == z);
+    fn insert(&mut self, to: usize, c: usize, k: usize, z: Arc<Vec<Int<N>>>, dz: Arc<Vec<Int<N>>>) {
+        let same = |r: &&mut Run<N>| r.low == to + 1 && r.shift == to - k && (Arc::ptr_eq(&r.dz, &dz) || r.dz == dz) && (Arc::ptr_eq(&r.z, &z) || r.z == z);
         match self.0[c].iter_mut().find(same) {
             Some(r) => r.low = to,
             None => self.0[c].push(Run { low: to, high: to, shift: to - k, z, dz }),
@@ -77,25 +76,30 @@ impl Table {
 }
 
 /// d: W_s -> W_{s+1} in one degree, reduced.
-#[derive(Default)]
-pub struct Boundaries {
+pub struct Boundaries<const N: usize> {
     top: usize,
     /// By the first term of dz, for filtrations below `top`.
-    table: Table,
+    table: Table<N>,
     /// By the position of the first term, for the filtrations from `top` on.
-    echelon: Vec<Option<(Vec<u64>, Vec<u64>)>>,
+    echelon: Vec<Option<(Vec<Int<N>>, Vec<Int<N>>)>>,
     /// Only those with to > k, i.e. d_r with r > 1.
     pub pairs: Vec<Pair>,
     /// Elements on which all differentials (of length <= R) vanish and that are no targets: filtration,
     /// position, and the cocycle p^k z.
-    pub permanent: Vec<(usize, usize, Arc<Vec<u64>>)>,
+    pub permanent: Vec<(usize, usize, Arc<Vec<Int<N>>>)>,
+}
+
+impl<const N: usize> Boundaries<N> {
+    pub fn empty() -> Self {
+        Self { top: 0, table: Table(Vec::new()), echelon: Vec::new(), pairs: Vec::new(), permanent: Vec::new() }
+    }
 }
 
 /// The first of the entries with the least valuation.
-fn lead(ring: Ring, v: &[u64]) -> Option<(usize, usize)> {
+fn lead<const N: usize>(ring: Ring<N>, v: &[Int<N>]) -> Option<(usize, usize)> {
     let mut best = None;
-    for (i, &x) in v.iter().enumerate() {
-        if x != 0 {
+    for (i, x) in v.iter().enumerate() {
+        if !zero(x) {
             let a = ring.val(x);
             if best.is_none_or(|(b, _)| a < b) {
                 best = Some((a, i));
@@ -111,29 +115,29 @@ fn lead(ring: Ring, v: &[u64]) -> Option<(usize, usize)> {
 /// I^k (A⊗X_s) is the part of p^k W_s spanned by the p^a q^J x with a >= k, |J|. The elements p^k q^J x are
 /// treated from large to small filtration k, and dz is reduced by its first term.
 /// `before`: the same for W_{s-1} -> W_s.
-pub fn differentials(
-    ring: Ring, m: &Matrix, length: &[usize], target_length: &[usize], top: usize,
-    before: &Boundaries,
-) -> Boundaries {
+pub fn differentials<const N: usize>(
+    ring: Ring<N>, m: &Matrix<N>, length: &[usize], target_length: &[usize], top: usize,
+    before: &Boundaries<N>,
+) -> Boundaries<N> {
     // In filtrations >= top every p^k q^J x occurs, and the pattern is that of the matrix modulo p.
-    let mut echelon: Vec<Option<(Vec<u64>, Vec<u64>)>> = vec![None; m.cols];
-    let unit_vector = |j: usize| (0..m.rows).map(|i| u64::from(i == j)).collect::<Vec<_>>();
+    let mut echelon: Vec<Option<(Vec<Int<N>>, Vec<Int<N>>)>> = vec![None; m.cols];
+    let unit_vector = |j: usize| (0..m.rows).map(|i| if i == j { ring.one } else { [0; N] }).collect::<Vec<_>>();
     for i in 0..m.rows {
         let mut row = m.row(i).to_vec();
         let mut z = unit_vector(i);
         for c in 0..m.cols {
-            if row[c] % ring.p == 0 {
+            if !ring.unit(&row[c]) {
                 continue;
             }
             match &echelon[c] {
                 Some((bz, b)) => {
                     let x = row[c];
-                    subtract(ring, &mut row, x, b);
-                    subtract(ring, &mut z, x, bz);
+                    subtract(ring, &mut row, &x, b);
+                    subtract(ring, &mut z, &x, bz);
                 }
                 None => {
-                    let x = ring.inv(row[c]);
-                    row.iter_mut().chain(&mut z).for_each(|y| *y = ring.mul(*y, x));
+                    let x = ring.inv(&row[c]);
+                    row.iter_mut().chain(&mut z).for_each(|y| *y = ring.mul(y, &x));
                     echelon[c] = Some((z, row));
                     break;
                 }
@@ -146,9 +150,9 @@ pub fn differentials(
     // By position: the element z found in filtration k + 1, dz, the first term of dz, and the least filtration in
     // which z is allowed. If k is not below it, the reduction in filtration k starts there; mostly nothing has to
     // be done.
-    type Found = (Arc<Vec<u64>>, Arc<Vec<u64>>, Option<(usize, usize)>, usize);
-    let mut above: Vec<Option<Found>> = vec![None; m.rows];
-    let least = |z: &[u64]| z.iter().zip(length).filter(|(&x, _)| x != 0).map(|(&x, &l)| l.saturating_sub(ring.val(x))).max().unwrap_or(0);
+    type Found<const N: usize> = (Arc<Vec<Int<N>>>, Arc<Vec<Int<N>>>, Option<(usize, usize)>, usize);
+    let mut above: Vec<Option<Found<N>>> = vec![None; m.rows];
+    let least = |z: &[Int<N>]| z.iter().zip(length).filter(|(x, _)| !zero(x)).map(|(x, &l)| l.saturating_sub(ring.val(x))).max().unwrap_or(0);
     for k in (0..top).rev() {
         for j in (0..m.rows).rev() {
             if length[j] > k || before.table.get(k, j).is_some() {
@@ -177,18 +181,18 @@ pub fn differentials(
                 if to >= top {
                     let (bz, b) = echelon[c].as_ref().expect("the complex is exact modulo p");
                     let x = dz[c];
-                    subtract(ring, Arc::make_mut(&mut dz).as_mut_slice(), x, b);
-                    subtract(ring, Arc::make_mut(&mut z).as_mut_slice(), x, bz);
+                    subtract(ring, Arc::make_mut(&mut dz).as_mut_slice(), &x, b);
+                    subtract(ring, Arc::make_mut(&mut z).as_mut_slice(), &x, bz);
                 } else if let Some(b) = table.get(to, c) {
                     // p^k dz and p^(to - shift) b.dz have the same first term up to a unit.
                     let shift = ring.pow(to - b.shift - k);
                     let unit = {
-                        let x = dz[c] / ring.pow(v);
-                        let y = b.dz[c] / ring.pow(b.shift);
-                        ring.mul(x, ring.inv(y))
+                        let x = ring.divide(&dz[c], v);
+                        let y = ring.divide(&b.dz[c], b.shift);
+                        ring.mul(&x, &ring.inv(&y))
                     };
-                    subtract(ring, Arc::make_mut(&mut dz).as_mut_slice(), ring.mul(unit, shift), &b.dz);
-                    subtract(ring, Arc::make_mut(&mut z).as_mut_slice(), ring.mul(unit, shift), &b.z);
+                    subtract(ring, Arc::make_mut(&mut dz).as_mut_slice(), &ring.mul(&unit, &shift), &b.dz);
+                    subtract(ring, Arc::make_mut(&mut z).as_mut_slice(), &ring.mul(&unit, &shift), &b.z);
                 } else {
                     assert!(target_length[c] <= to, "a target that is not in I^k");
                     if v > 0 {
@@ -214,9 +218,9 @@ pub fn differentials(
 
 /// The class of the cocycle p^k v of W_s, as a combination of the classes `cycles.permanent`;
 /// `before`: d on W_{s-1}. The coefficients are integers modulo p^R.
-pub fn class_of(ring: Ring, before: &Boundaries, cycles: &Boundaries, k: usize, mut v: Vec<u64>) -> Vec<u64> {
+pub fn class_of<const N: usize>(ring: Ring<N>, before: &Boundaries<N>, cycles: &Boundaries<N>, k: usize, mut v: Vec<Int<N>>) -> Vec<Int<N>> {
     let index: HashMap<(usize, usize), usize> = cycles.permanent.iter().enumerate().map(|(i, x)| ((x.0, x.1), i)).collect();
-    let mut out = vec![0; cycles.permanent.len()];
+    let mut out = vec![[0; N]; cycles.permanent.len()];
     // v is a cocycle modulo p^R, but it equals one in A only up to p^(k+R) W, which is not in A. An element that
     // supports d_r is seen as a cocycle in the last r - 1 digits, so these are not read; a division by p^e
     // costs e more. No class may lie there.
@@ -230,7 +234,7 @@ pub fn class_of(ring: Ring, before: &Boundaries, cycles: &Boundaries, k: usize, 
         if to >= before.top {
             let (_, b) = before.echelon[c].as_ref().expect("a cocycle in high filtration is a coboundary");
             let x = v[c];
-            subtract(ring, &mut v, x, b);
+            subtract(ring, &mut v, &x, b);
             continue;
         }
         let (low, b, i) = match before.table.get(to, c) {
@@ -241,14 +245,19 @@ pub fn class_of(ring: Ring, before: &Boundaries, cycles: &Boundaries, k: usize, 
             }
         };
         // p^k v and p^low b have the same first term up to a unit; low >= k is not needed: v is divisible then.
-        let unit = ring.mul(v[c] / ring.pow(a), ring.inv(b[c] / ring.pow(to - low)));
+        let unit = ring.mul(&ring.divide(&v[c], a), &ring.inv(&ring.divide(&b[c], to - low)));
         if low >= k {
-            subtract(ring, &mut v, ring.mul(unit, ring.pow(low - k)), b);
+            subtract(ring, &mut v, &ring.mul(&unit, &ring.pow(low - k)), b);
         } else {
             digits = digits.min((ring.r as usize - longest).checked_sub(k - low).expect("R is too small"));
-            let e = ring.pow(k - low);
-            let w: Vec<u64> = b.iter().map(|&x| { assert!(x % e == 0); x / e }).collect();
-            subtract(ring, &mut v, unit, &w);
+            let w: Vec<Int<N>> = b
+                .iter()
+                .map(|x| {
+                    assert!(ring.val(x) >= k - low);
+                    ring.divide(x, k - low)
+                })
+                .collect();
+            subtract(ring, &mut v, &unit, &w);
         }
         if let Some(i) = i {
             out[i] = ring.add(out[i], unit);
@@ -259,34 +268,35 @@ pub fn class_of(ring: Ring, before: &Boundaries, cycles: &Boundaries, k: usize, 
 }
 
 /// The exponents of the group with the generators `permanent` and the relations p x_i = sum.
-pub fn structure(ring: Ring, times_p: &[Vec<u64>]) -> Vec<usize> {
+pub fn structure<const N: usize>(ring: Ring<N>, times_p: &[Vec<Int<N>>]) -> Vec<usize> {
     let n = times_p.len();
     let mut m = Matrix::new(n, n);
     for (i, r) in times_p.iter().enumerate() {
-        for (j, &x) in r.iter().enumerate() {
-            m.a[i * n + j] = ring.add(ring.neg(x), if i == j { ring.p } else { 0 });
+        for (j, x) in r.iter().enumerate() {
+            m.a[i * n + j] = ring.add(ring.neg(x), if i == j { ring.pow(1) } else { [0; N] });
         }
     }
-    groups(ring, &m, &vec![0; n], &vec![0; n]).unwrap()
+    groups(ring, &m, &vec![0; n], &vec![0; n]).unwrap().0
 }
 
 /// The exponents e of the summands Z/p^e of the cohomology in W_{s+1}: the elementary divisors of
-/// d: A⊗X_s -> A⊗X_{s+1} in the bases v^J x, modulo p^digits. Rationally the complex is exact for t > 0.
-pub fn groups(ring: Ring, m: &Matrix, length: &[usize], target_length: &[usize]) -> Option<Vec<usize>> {
+/// d: A⊗X_s -> A⊗X_{s+1} in the bases v^J x, modulo p^digits. Those with e >= digits
+/// are not seen; the second result is `digits`. Rationally the complex is exact for t > 0.
+pub fn groups<const N: usize>(ring: Ring<N>, m: &Matrix<N>, length: &[usize], target_length: &[usize]) -> Option<(Vec<usize>, usize)> {
     let most = target_length.iter().copied().max().unwrap_or(0);
     let digits = (ring.r as usize).checked_sub(most).filter(|&d| d >= 4)?;
-    let small = Ring::new(ring.p, digits as u32);
-    let mut rows: Vec<Vec<u64>> = (0..m.rows)
+    let small = ring.smaller(digits);
+    let mut rows: Vec<Vec<Int<N>>> = (0..m.rows)
         .map(|i| {
             m.row(i)
                 .iter()
                 .zip(target_length)
-                .map(|(&x, &l)| {
-                    let y = ring.mul(x, ring.pow(length[i]));
+                .map(|(x, &l)| {
+                    let y = ring.mul(x, &ring.pow(length[i]));
                     if length[i] < ring.r as usize {
-                        assert!(y % ring.pow(l) == 0, "d does not preserve A");
+                        assert!(ring.val(&y) >= l, "d does not preserve A");
                     }
-                    y / ring.pow(l) % small.m
+                    small.restrict(&ring.divide(&y, l))
                 })
                 .collect()
         })
@@ -306,31 +316,31 @@ pub fn groups(ring: Ring, m: &Matrix, length: &[usize], target_length: &[usize])
         }
         let Some((v, i, c)) = best else { break };
         let row = rows.swap_remove(i);
-        let inverse = small.inv(row[c] / small.pow(v));
+        let inverse = small.inv(&small.divide(&row[c], v));
         for r in &mut rows {
-            let x = small.mul(r[c] / small.pow(v), inverse);
-            subtract(small, r, x, &row);
+            let x = small.mul(&small.divide(&r[c], v), &inverse);
+            subtract(small, r, &x, &row);
         }
         if v > 0 {
             out.push(v);
         }
     }
     out.sort_unstable();
-    Some(out)
+    Some((out, digits))
 }
 
 /// A map W_s -> W_{s'} between two degrees (s, t), given in the bases l^E x, in the bases q^J x.
-pub fn map_in_q(
-    ring: Ring, monos: &Monos, res: &Resolution, changes: &[Vec<Vec<Poly>>; 2], m: &Sparse, from: (usize, usize),
+pub fn map_in_q<const N: usize>(
+    ring: Ring<N>, monos: &Monos, res: &Resolution<N>, changes: &[Vec<Vec<Poly<N>>>; 2], m: &Sparse<N>, from: (usize, usize),
     to: (usize, usize),
-) -> Matrix {
+) -> Matrix<N> {
     let left = change(monos, &changes[0], &res.gens[from.0], from.1);
     let right = change(monos, &changes[1], &res.gens[to.0], to.1);
     left.times_sparse(ring, m).times(ring, &right)
 }
 
 /// An element of W_s given in the basis q^J x, in the basis l^E x.
-pub fn in_l(ring: Ring, monos: &Monos, res: &Resolution, changes: &[Vec<Vec<Poly>>; 2], v: &[u64], s: usize, t: usize) -> Vec<u64> {
+pub fn in_l<const N: usize>(ring: Ring<N>, monos: &Monos, res: &Resolution<N>, changes: &[Vec<Vec<Poly<N>>>; 2], v: &[Int<N>], s: usize, t: usize) -> Vec<Int<N>> {
     let m = Matrix { rows: 1, cols: v.len(), a: v.to_vec() };
     m.times(ring, &change(monos, &changes[0], &res.gens[s], t)).a
 }

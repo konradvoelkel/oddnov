@@ -1,6 +1,7 @@
 //! oddnov P T [R [STEM.S ...]]: the algebraic Novikov spectral sequence at an odd prime P up to internal degree 2(P-1)T,
 //! and Ext over BP_*BP with multiplication by P, alpha_1, beta_1 and the classes in the given stems and lines
-//! (all elements of the basis there). R = 0 stands for the largest R possible.
+//! (all elements of the basis there). The integers are taken modulo P^R; R = 0 stands for the largest R
+//! for which the numbers have as many words as for R = 2P + 2. The program stops if R is too small.
 //! ODDNOV_THREADS: the number of threads (1 if not given). The output does not depend on it.
 //! Output, one line each:
 //!   E s t k stem filtration name [r k' name']   an element of E_2, and its differential d_r if it has one
@@ -19,9 +20,23 @@ use novikov::Boundaries;
 fn main() {
     let text: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<u64> = text.iter().take(3).map(|a| a.parse().expect("a number")).collect();
-    let (p, top) = (args[0], args[1] as usize);
-    let most = (1..).take_while(|&r| p.checked_pow(r).is_some_and(|m| m < 1 << 56)).last().unwrap();
-    let ring = ring::Ring::new(p, args.get(2).filter(|&&r| r > 0).map_or(most, |&r| r as u32));
+    let p = args[0];
+    // The number of words for an integer.
+    let r = args.get(2).map_or(0, |&r| r as u32);
+    macro_rules! try_words {
+        ($($n:literal)*) => {$({
+            let most = ring::Ring::<$n>::most(p);
+            if r.max(if r == 0 { 2 * p as u32 + 2 } else { 0 }) <= most {
+                return run(ring::Ring::<$n>::new(p, if r == 0 { most } else { r }), &text);
+            }
+        })*};
+    }
+    try_words!(1 2 3 4 5 6 8);
+    panic!("R is too large");
+}
+
+fn run<const N: usize>(ring: ring::Ring<N>, text: &[String]) {
+    let (p, top) = (ring.p, text[1].parse::<usize>().unwrap());
     let q = 2 * (p as usize - 1);
     let threads = std::env::var("ODDNOV_THREADS").map_or(1, |n| n.parse().expect("a number"));
     let clock = Instant::now();
@@ -53,12 +68,12 @@ fn main() {
     let last = res.gens.len() - 1;
     let bases: Vec<Vec<_>> = (0..=last).map(|s| (0..=top).map(|t| novikov::basis(&monos, &res.gens[s], t)).collect()).collect();
     // By t and s: d on W_s.
-    let mut all: Vec<Vec<Boundaries>> = vec![Vec::new()];
-    let empty = Boundaries::default();
+    let mut all: Vec<Vec<Boundaries<N>>> = vec![Vec::new()];
+    let empty = Boundaries::empty();
     let done = resolution::parallel(threads, top, |t| {
         let t = t + 1;
         let mut text = String::new();
-        let mut row: Vec<Boundaries> = Vec::new();
+        let mut row: Vec<Boundaries<N>> = Vec::new();
         for s in 0..last {
             let (source, target) = (&bases[s][t], &bases[s + 1][t]);
             let m = novikov::in_q(ring, &monos, &res, &changes, s, t);
@@ -76,7 +91,7 @@ fn main() {
                 let _ = writeln!(text, "E {s} {t} {k} {} {} {}", q * t - s, s + k, name(s, t, k, source[j]));
             }
             if s > 0 {
-                let times_p: Vec<Vec<u64>> = new
+                let times_p: Vec<Vec<ring::Int<N>>> = new
                     .permanent
                     .iter()
                     .map(|(k, _, z)| novikov::class_of(ring, &row[s - 1], &new, k + 1, z.to_vec()))
@@ -89,7 +104,8 @@ fn main() {
                     let _ = writeln!(text, "G {s} {t} {} {}", q * t - s, g.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(","));
                 }
                 // The same groups as elementary divisors of a matrix, where the digits suffice.
-                if let Some(h) = novikov::groups(ring, &novikov::in_q(ring, &monos, &res, &changes, s - 1, t), &bases[s - 1][t].iter().map(|b| b.2).collect::<Vec<_>>(), &a) {
+                if let Some((h, digits)) = novikov::groups(ring, &novikov::in_q(ring, &monos, &res, &changes, s - 1, t), &bases[s - 1][t].iter().map(|b| b.2).collect::<Vec<_>>(), &a) {
+                    let g: Vec<usize> = g.into_iter().filter(|&e| e < digits).collect();
                     assert_eq!(g, h, "two ways to the group s = {s}, t = {t}");
                 }
             }
@@ -124,7 +140,7 @@ fn main() {
                 continue;
             }
             let letter = format!("M {}", name(a, b, *k, bases[a][b][*j]));
-            let cocycle: Vec<u64> = z.iter().map(|&x| ring.mul(x, ring.pow(*k))).collect();
+            let cocycle: Vec<ring::Int<N>> = z.iter().map(|x| ring.mul(x, &ring.pow(*k))).collect();
             let cocycle = novikov::in_l(ring, &monos, &res, &changes, &cocycle, a, b);
             let map = res.chain_map(ring, &monos, &unit, &changes[1], a, b, &cocycle, threads);
             let lines = resolution::parallel(threads, top - b, |t| {
@@ -151,8 +167,8 @@ fn main() {
     }
 }
 
-fn print(out: &mut String, ring: ring::Ring, letter: &str, s: usize, t: usize, x: &str, y: &[u64], name: impl Fn(usize) -> String) {
-    let sum: Vec<String> = y.iter().enumerate().filter(|(_, c)| **c != 0).map(|(i, c)| format!("{} {}", c % ring.p.pow(3), name(i))).collect();
+fn print<const N: usize>(out: &mut String, ring: ring::Ring<N>, letter: &str, s: usize, t: usize, x: &str, y: &[ring::Int<N>], name: impl Fn(usize) -> String) {
+    let sum: Vec<String> = y.iter().enumerate().filter(|(_, c)| !ring::zero(c)).map(|(i, c)| format!("{} {}", ring.plain(c, ring.p.pow(3)), name(i))).collect();
     if !sum.is_empty() {
         let _ = writeln!(out, "{letter} {s} {t} {x} : {}", sum.join(" + "));
     }

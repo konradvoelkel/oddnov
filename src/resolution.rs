@@ -9,36 +9,38 @@
 //!     d_{s-1} (N_y + delta_y) = 0,  N_y known, delta_y with values in A.
 use crate::{
     mono::{add, length, Monos},
-    ring::{Poly, Ring, Unit},
+    ring::{zero, Int, Poly, Ring, Sum, Unit},
 };
 
 /// A dense matrix, by rows.
-#[derive(Clone, Default)]
-pub struct Matrix {
+#[derive(Clone)]
+pub struct Matrix<const N: usize> {
     pub rows: usize,
     pub cols: usize,
-    pub a: Vec<u64>,
+    pub a: Vec<Int<N>>,
 }
 
-impl Matrix {
+impl<const N: usize> Matrix<N> {
     pub fn new(rows: usize, cols: usize) -> Self {
-        Self { rows, cols, a: vec![0; rows * cols] }
+        Self { rows, cols, a: vec![[0; N]; rows * cols] }
     }
-    pub fn row(&self, i: usize) -> &[u64] {
+    pub fn row(&self, i: usize) -> &[Int<N>] {
         &self.a[i * self.cols..(i + 1) * self.cols]
     }
-    pub fn times_sparse(&self, ring: Ring, b: &Sparse) -> Matrix {
+    pub fn times_sparse(&self, ring: Ring<N>, b: &Sparse<N>) -> Matrix<N> {
         Sparse::new(self).times(ring, b, 0, b.cols)
     }
-    pub fn times(&self, ring: Ring, b: &Matrix) -> Matrix {
+    pub fn times(&self, ring: Ring<N>, b: &Matrix<N>) -> Matrix<N> {
         assert_eq!(self.cols, b.rows);
         let mut c = Matrix::new(self.rows, b.cols);
-        let mut sum = vec![0u128; b.cols];
+        let mut sum = vec![Sum::ZERO; b.cols];
         for i in 0..self.rows {
-            for (j, &x) in self.row(i).iter().enumerate() {
-                if x != 0 {
-                    for (z, &y) in sum.iter_mut().zip(b.row(j)) {
-                        *z += x as u128 * y as u128;
+            for (j, x) in self.row(i).iter().enumerate() {
+                if !zero(x) {
+                    for (z, y) in sum.iter_mut().zip(b.row(j)) {
+                        if !zero(y) {
+                            z.add(x, y);
+                        }
                     }
                 }
             }
@@ -49,39 +51,41 @@ impl Matrix {
 }
 
 /// The rows of a matrix without the zeros.
-#[derive(Default)]
-pub struct Sparse {
+pub struct Sparse<const N: usize> {
     pub cols: usize,
     start: Vec<u32>,
-    entries: Vec<(u32, u64)>,
+    entries: Vec<(u32, Int<N>)>,
 }
 
-impl Sparse {
-    fn new(m: &Matrix) -> Self {
+impl<const N: usize> Sparse<N> {
+    fn empty() -> Self {
+        Self { cols: 0, start: Vec::new(), entries: Vec::new() }
+    }
+    fn new(m: &Matrix<N>) -> Self {
         let mut out = Self { cols: m.cols, start: vec![0], entries: Vec::new() };
         for i in 0..m.rows {
-            out.entries.extend(m.row(i).iter().enumerate().filter(|(_, &x)| x != 0).map(|(j, &x)| (j as u32, x)));
+            out.entries.extend(m.row(i).iter().enumerate().filter(|(_, x)| !zero(x)).map(|(j, &x)| (j as u32, x)));
             out.start.push(out.entries.len() as u32);
         }
         out.entries.shrink_to_fit();
         out
     }
-    pub fn row(&self, i: usize) -> &[(u32, u64)] {
+    pub fn row(&self, i: usize) -> &[(u32, Int<N>)] {
         &self.entries[self.start[i] as usize..self.start[i + 1] as usize]
     }
     pub fn rows(&self) -> usize {
         self.start.len().saturating_sub(1)
     }
     /// The product with the columns from..to of b.
-    fn times(&self, ring: Ring, b: &Sparse, from: usize, to: usize) -> Matrix {
+    fn times(&self, ring: Ring<N>, b: &Sparse<N>, from: usize, to: usize) -> Matrix<N> {
         assert_eq!(self.cols, b.rows());
         let mut c = Matrix::new(self.rows(), to - from);
-        let mut sum = vec![0u128; to - from];
+        let mut sum = vec![Sum::ZERO; to - from];
         for i in 0..self.rows() {
-            for &(j, x) in self.row(i) {
-                for &(k, y) in b.row(j as usize) {
-                    if (from..to).contains(&(k as usize)) {
-                        sum[k as usize - from] += x as u128 * y as u128;
+            for (j, x) in self.row(i) {
+                for (k, y) in b.row(*j as usize) {
+                    if (from..to).contains(&(*k as usize)) {
+                        sum[*k as usize - from].add(x, y);
                     }
                 }
             }
@@ -116,69 +120,75 @@ pub fn parallel<T: Send>(threads: usize, n: usize, f: impl Fn(usize) -> T + Sync
 }
 
 /// The number of threads for a step: 1 if the matrices are small.
-fn few(threads: usize, work: &[(Matrix, Matrix)]) -> usize {
+fn few<const N: usize>(threads: usize, work: &[(Matrix<N>, Matrix<N>)]) -> usize {
     if work.iter().map(|x| x.0.a.len()).sum::<usize>() < 100_000 { 1 } else { threads }
 }
 
 /// a - c b
-pub fn subtract(ring: Ring, a: &mut [u64], c: u64, b: &[u64]) {
-    if c == 0 {
+pub fn subtract<const N: usize>(ring: Ring<N>, a: &mut [Int<N>], c: &Int<N>, b: &[Int<N>]) {
+    if zero(c) {
         return;
     }
     let c = ring.neg(c);
-    for (x, &y) in a.iter_mut().zip(b) {
-        if y != 0 {
-            *x = ((*x as u128 + c as u128 * y as u128) % ring.m as u128) as u64;
+    for (x, y) in a.iter_mut().zip(b) {
+        if !zero(y) {
+            *x = ring.add(*x, ring.mul(&c, y));
         }
     }
 }
 
 /// The image of d_s in degree t, a direct summand: a basis with 1 in the column pivots[i] and 0 in the others.
-#[derive(Default)]
-pub struct Image {
+pub struct Image<const N: usize> {
     pub pivots: Vec<usize>,
     /// The columns that are no pivots.
     pub free: Vec<usize>,
     /// Row i: the entries in the columns `free`.
-    rest: Matrix,
+    rest: Matrix<N>,
     /// Row i as a combination of the rows `from` of d_s.
-    combination: Matrix,
+    combination: Matrix<N>,
     from: Vec<usize>,
 }
 
-pub struct Resolution {
+impl<const N: usize> Image<N> {
+    /// The image of 0, in a module with a basis of n elements.
+    fn zero(n: usize) -> Self {
+        Self { pivots: Vec::new(), free: (0..n).collect(), rest: Matrix::new(0, 0), combination: Matrix::new(0, 0), from: Vec::new() }
+    }
+}
+
+pub struct Resolution<const N: usize> {
     pub top: usize,
     /// By s: the degrees of the generators, ascending.
     pub gens: Vec<Vec<usize>>,
     /// By s and t: d: W_{s-1} -> W_s, in the bases l^E x (s = 0: empty).
-    pub d: Vec<Vec<Sparse>>,
+    pub d: Vec<Vec<Sparse<N>>>,
     /// By s and t.
-    images: Vec<Vec<Image>>,
+    images: Vec<Vec<Image<N>>>,
 }
 
-impl Resolution {
+impl<const N: usize> Resolution<N> {
     /// The position in W_s, degree t, at which each generator starts, and the dimension.
     pub fn offsets(&self, monos: &Monos, s: usize, t: usize) -> (Vec<usize>, usize) {
         offsets(monos, &self.gens[s], t)
     }
 
-    pub fn new(ring: Ring, monos: &Monos, unit: &Unit, to_q: &[Vec<Poly>], top: usize, threads: usize) -> Self {
+    pub fn new(ring: Ring<N>, monos: &Monos, unit: &Unit<N>, to_q: &[Vec<Poly<N>>], top: usize, threads: usize) -> Self {
         // Ext^s starts in degree about sp/2; the assertion below checks that this is enough.
         let last = 2 * top / ring.p as usize + 3;
         let mut gens = vec![Vec::new(); last + 1];
         gens[0].push(0);
-        let mut d: Vec<Vec<Sparse>> = (0..=last).map(|_| Vec::new()).collect();
+        let mut d: Vec<Vec<Sparse<N>>> = (0..=last).map(|_| Vec::new()).collect();
         // By s, generator and degree t (from that of the generator on): delta_y on W_{s-1}, and the sums of
         // `lower_terms`.
-        let mut delta: Vec<Vec<Vec<Value>>> = (0..=last).map(|_| Vec::new()).collect();
+        let mut delta: Vec<Vec<Vec<Value<N>>>> = (0..=last).map(|_| Vec::new()).collect();
         for m in &mut d {
-            m.push(Sparse::default());
+            m.push(Sparse::empty());
         }
-        let mut images: Vec<Vec<Image>> = (0..=last).map(|_| vec![Image::default()]).collect();
+        let mut images: Vec<Vec<Image<N>>> = (0..=last).map(|_| vec![Image::zero(0)]).collect();
         images[0][0].free = vec![0];
         for t in 1..=top {
-            let mut image = Image { free: (0..monos.count(t)).collect(), ..Default::default() };
-            d[0].push(Sparse::default());
+            let mut image = Image::zero(monos.count(t));
+            d[0].push(Sparse::empty());
             // Only values from lower degrees are needed for this, so all s can be treated at once.
             let work: Vec<(usize, usize)> = (1..=last).flat_map(|s| (0..gens[s].len()).map(move |y| (s, y))).collect();
             let mut known = parallel(threads, work.len(), |i| {
@@ -190,12 +200,12 @@ impl Resolution {
             for s in 1..=last {
                 let height = offsets(monos, &gens[s - 1], t).1;
                 let mut columns = Vec::new();
-                let known: Vec<(Matrix, Matrix)> = known.by_ref().take(gens[s].len()).collect();
+                let known: Vec<(Matrix<N>, Matrix<N>)> = known.by_ref().take(gens[s].len()).collect();
                 let solved = parallel(few(threads, &known), known.len(), |y| {
                     let (mut known, mut part) = known[y].clone();
                     // The generators of X_{s-1} found in degree t: there are no lower terms on them.
                     for m in [&mut known, &mut part] {
-                        m.a.resize(height * m.cols, 0);
+                        m.a.resize(height * m.cols, [0; N]);
                         m.rows = height;
                     }
                     let (full, new) = correct(ring, monos, to_q, &image, known, None, t - gens[s][y]);
@@ -207,7 +217,7 @@ impl Resolution {
                 }
                 // The rows `free` are a basis of W_{s-1} modulo the image of d_{s-1}, on which d_s is injective.
                 let width: usize = columns.iter().map(|c| c.cols).sum();
-                let mut rows: Vec<Vec<u64>> = image
+                let mut rows: Vec<Vec<Int<N>>> = image
                     .free
                     .iter()
                     .map(|&n| columns.iter().flat_map(|c| c.row(n).iter().copied()).collect())
@@ -216,52 +226,52 @@ impl Resolution {
                 let mut new = 0;
                 let mut u = Matrix::new(rows.len(), rows.len());
                 for i in 0..rows.len() {
-                    u.a[i * u.cols + i] = 1;
+                    u.a[i * u.cols + i] = ring.one;
                     let (done, rest) = rows.split_at_mut(i);
                     let row = &mut rest[0];
-                    row.resize(width + new, 0);
+                    row.resize(width + new, [0; N]);
                     for (j, (b, &c)) in done.iter().zip(&pivots).enumerate() {
                         let x = row[c];
-                        subtract(ring, row, x, b);
+                        subtract(ring, row, &x, b);
                         let (above, own) = u.a.split_at_mut(i * u.cols);
-                        subtract(ring, &mut own[..u.cols], x, &above[j * u.cols..][..u.cols]);
+                        subtract(ring, &mut own[..u.cols], &x, &above[j * u.cols..][..u.cols]);
                     }
-                    let c = match row.iter().position(|x| x % ring.p != 0) {
+                    let c = match row.iter().position(|x| ring.unit(x)) {
                         Some(c) => c,
                         None => {
                             // A new generator: the functional 1 on this row, 0 on the others of `free`.
                             let mut f = Matrix::new(height, 1);
-                            f.a[image.free[i]] = 1;
+                            f.a[image.free[i]] = ring.one;
                             for (j, &c) in image.pivots.iter().enumerate() {
-                                f.a[c] = ring.neg(image.rest.row(j)[i]);
+                                f.a[c] = ring.neg(&image.rest.row(j)[i]);
                             }
                             gens[s].push(t);
                             columns.push(f.clone());
                             delta[s].push(vec![Value::new(ring, Matrix::new(height, 1), &f)]);
                             new += 1;
-                            row.push(1);
+                            row.push(ring.one);
                             width + new - 1
                         }
                     };
-                    let inverse = ring.inv(row[c]);
+                    let inverse = ring.inv(&row[c]);
                     for x in row.iter_mut() {
-                        *x = ring.mul(*x, inverse);
+                        *x = ring.mul(x, &inverse);
                     }
                     for x in &mut u.a[i * u.cols..(i + 1) * u.cols] {
-                        *x = ring.mul(*x, inverse);
+                        *x = ring.mul(x, &inverse);
                     }
                     pivots.push(c);
                 }
                 for row in &mut rows {
-                    row.resize(width + new, 0);
+                    row.resize(width + new, [0; N]);
                 }
                 for i in (0..rows.len()).rev() {
                     let (above, rest) = rows.split_at_mut(i);
                     for (j, a) in above.iter_mut().enumerate() {
                         let x = a[pivots[i]];
-                        subtract(ring, a, x, &rest[0]);
+                        subtract(ring, a, &x, &rest[0]);
                         let (first, own) = u.a.split_at_mut(i * u.cols);
-                        subtract(ring, &mut first[j * u.cols..][..u.cols], x, &own[..u.cols]);
+                        subtract(ring, &mut first[j * u.cols..][..u.cols], &x, &own[..u.cols]);
                     }
                 }
                 let mut full = Matrix::new(height, width + new);
@@ -274,8 +284,8 @@ impl Resolution {
                 }
                 let sparse = Sparse::new(&full);
                 if s > 1 {
-                    let zero = d[s - 1][t].times(ring, &sparse, 0, sparse.cols);
-                    assert!(zero.a.iter().all(|&x| x == 0), "dd is not 0 for s = {s}, t = {t}");
+                    let square = d[s - 1][t].times(ring, &sparse, 0, sparse.cols);
+                    assert!(square.a.iter().all(zero), "dd is not 0 for s = {s}, t = {t}");
                 }
                 let mut is_pivot = vec![false; width + new];
                 pivots.iter().for_each(|&c| is_pivot[c] = true);
@@ -298,13 +308,13 @@ impl Resolution {
     /// The chain map W_s -> W_{s+a}, degree u -> u + b, that sends 1 to a cocycle of A⊗X_a of degree b (in the
     /// basis l^E x). By s and u, for u + b <= top.
     pub fn chain_map(
-        &self, ring: Ring, monos: &Monos, unit: &Unit, to_q: &[Vec<Poly>], a: usize, b: usize,
-        cocycle: &[u64], threads: usize,
-    ) -> Vec<Vec<Sparse>> {
+        &self, ring: Ring<N>, monos: &Monos, unit: &Unit<N>, to_q: &[Vec<Poly<N>>], a: usize, b: usize,
+        cocycle: &[Int<N>], threads: usize,
+    ) -> Vec<Vec<Sparse<N>>> {
         let last = self.gens.len() - a - 1;
-        let mut out: Vec<Vec<Sparse>> = (0..last).map(|_| Vec::new()).collect();
+        let mut out: Vec<Vec<Sparse<N>>> = (0..last).map(|_| Vec::new()).collect();
         // By s, generator of X_{s+a} and degree of the source, from degree g - b on.
-        let mut values: Vec<Vec<Vec<Value>>> =
+        let mut values: Vec<Vec<Vec<Value<N>>>> =
             (0..last).map(|s| self.gens[s + a].iter().map(|_| Vec::new()).collect()).collect();
         for u in 0..=self.top - b {
             let work: Vec<(usize, usize, usize)> = (0..last)
@@ -324,7 +334,7 @@ impl Resolution {
                 let height = self.offsets(monos, s, u).1;
                 let starts = self.offsets(monos, s + a, u + b).0;
                 let mut columns = Vec::new();
-                let known: Vec<(Matrix, Matrix)> = known.by_ref().take(starts.len()).collect();
+                let known: Vec<(Matrix<N>, Matrix<N>)> = known.by_ref().take(starts.len()).collect();
                 let solved = parallel(few(threads, &known), known.len(), |y| {
                     let (known, part) = known[y].clone();
                     let degree = u + b - self.gens[s + a][y];
@@ -377,13 +387,13 @@ fn offsets(monos: &Monos, gens: &[usize], t: usize) -> (Vec<usize>, usize) {
 }
 
 /// delta_y in one degree, and the sums phi of `lower_terms`.
-struct Value {
-    delta: Sparse,
-    phi: Sparse,
+struct Value<const N: usize> {
+    delta: Sparse<N>,
+    phi: Sparse<N>,
 }
 
-impl Value {
-    fn new(ring: Ring, mut part: Matrix, delta: &Matrix) -> Self {
+impl<const N: usize> Value<N> {
+    fn new(ring: Ring<N>, mut part: Matrix<N>, delta: &Matrix<N>) -> Self {
         for (x, &y) in part.a.iter_mut().zip(&delta.a) {
             *x = ring.add(*x, y);
         }
@@ -397,14 +407,14 @@ impl Value {
 /// eta_R(l)^E. Then d_y(l_1^a l^E) = sum_i binomial(a, i) l_1^i phi_{a-i}(E), and phi_{a-i} was found in degree t - i.
 /// The second result is the part of phi_a(E) without the term t^E, on which delta_y is not known yet.
 #[allow(clippy::too_many_arguments)]
-fn lower_terms(
-    ring: Ring, monos: &Monos, unit: &Unit, source: &[usize], delta: &[Value], g: usize, excess: usize,
+fn lower_terms<const N: usize>(
+    ring: Ring<N>, monos: &Monos, unit: &Unit<N>, source: &[usize], delta: &[Value<N>], g: usize, excess: usize,
     t: usize, start: &[usize], height: usize,
-) -> (Matrix, Matrix) {
+) -> (Matrix<N>, Matrix<N>) {
     let width = monos.count(t - g + excess);
     let mut out = Matrix::new(height, width);
     let mut part = Matrix::new(height, width);
-    let mut sum = vec![0u128; width];
+    let mut sum = vec![Sum::ZERO; width];
     let starts: Vec<Vec<usize>> = (g..t).map(|u| offsets(monos, source, u).0).collect();
     for (x, &at) in start.iter().enumerate() {
         let e_degree = t - source[x];
@@ -427,8 +437,8 @@ fn lower_terms(
                 }
                 let f = &monos.list[f_degree][term.f as usize];
                 let list = &monos.list[u - g + excess];
-                for &(h, v) in row {
-                    sum[monos.find(t - g + excess, &add(f, &list[h as usize]))] += term.c as u128 * v as u128;
+                for (h, v) in row {
+                    sum[monos.find(t - g + excess, &add(f, &list[*h as usize]))].add(&term.c, v);
                 }
             }
             let place = (at + position) * width..(at + position + 1) * width;
@@ -436,18 +446,18 @@ fn lower_terms(
             for i in 1..=a.min(t - g) {
                 let u = t - i;
                 rest[0] = (a - i) as u16;
-                let c = unit.binomial[a][i] as u128;
+                let c = &unit.binomial[a][i];
                 let list = &monos.list[u - g + excess];
-                for &(h, v) in delta[u - g].phi.row(starts[u - g][x] + monos.find(e_degree - i, &rest)) {
-                    let mut f = list[h as usize];
+                for (h, v) in delta[u - g].phi.row(starts[u - g][x] + monos.find(e_degree - i, &rest)) {
+                    let mut f = list[*h as usize];
                     f[0] += i as u16;
-                    sum[monos.find(t - g + excess, &f)] += c * v as u128;
+                    sum[monos.find(t - g + excess, &f)].add(c, v);
                 }
             }
-            for (z, &y) in sum.iter_mut().zip(&part.a[place.clone()]) {
-                *z += y as u128;
+            ring.reduce(&mut sum, &mut out.a[place.clone()]);
+            for (z, y) in out.a[place.clone()].iter_mut().zip(&part.a[place]) {
+                *z = ring.add(*z, *y);
             }
-            ring.reduce(&mut sum, &mut out.a[place]);
         }
     }
     (out, part)
@@ -455,43 +465,48 @@ fn lower_terms(
 
 /// Solves d(N + delta) = right (0 if not given) with delta = 0 on the rows `free` of the image of d.
 /// Returns N + delta and delta.
-fn correct(
-    ring: Ring, monos: &Monos, to_q: &[Vec<Poly>], image: &Image, known: Matrix, right: Option<&Matrix>, degree: usize,
-) -> (Matrix, Matrix) {
+fn correct<const N: usize>(
+    ring: Ring<N>, monos: &Monos, to_q: &[Vec<Poly<N>>], image: &Image<N>, known: Matrix<N>, right: Option<&Matrix<N>>, degree: usize,
+) -> (Matrix<N>, Matrix<N>) {
     let width = known.cols;
     let mut full = known;
     let mut delta = Matrix::new(full.rows, width);
-    let mut sum = vec![0u128; width];
+    let mut sum = vec![Sum::ZERO; width];
     for (i, &c) in image.pivots.iter().enumerate() {
-        sum.fill(0);
-        for (&a, &n) in image.rest.row(i).iter().zip(&image.free) {
-            if a != 0 {
-                for (z, &x) in sum.iter_mut().zip(full.row(n)) {
-                    *z += a as u128 * x as u128;
+        for (a, &n) in image.rest.row(i).iter().zip(&image.free) {
+            if !zero(a) {
+                for (z, x) in sum.iter_mut().zip(full.row(n)) {
+                    if !zero(x) {
+                        z.add(a, x);
+                    }
                 }
             }
         }
-        for j in 0..width {
-            let mut value = ring.neg((sum[j] % ring.m as u128) as u64);
-            if let Some(r) = right {
-                for (&a, &n) in image.combination.row(i).iter().zip(&image.from) {
-                    value = ring.add(value, ring.mul(a, r.a[n * width + j]));
-                }
+        let mut value = vec![[0; N]; width];
+        ring.reduce(&mut sum, &mut value);
+        for x in &mut value {
+            *x = ring.neg(x);
+        }
+        if let Some(r) = right {
+            for (a, &n) in image.combination.row(i).iter().zip(&image.from) {
+                subtract(ring, &mut value, &ring.neg(a), r.row(n));
             }
-            delta.a[c * width + j] = ring.add(value, ring.neg(full.a[c * width + j]));
-            full.a[c * width + j] = value;
+        }
+        for (j, x) in value.into_iter().enumerate() {
+            delta.a[c * width + j] = ring.add(x, ring.neg(&full.a[c * width + j]));
+            full.a[c * width + j] = x;
         }
         // The correction has values in A: the coefficient of q^J is divisible by p^|J|.
-        let mut q = vec![0u64; width];
-        for (j, &x) in delta.row(c).iter().enumerate() {
-            if x != 0 {
+        for (j, x) in delta.row(c).iter().enumerate() {
+            if !zero(x) {
                 for (e, y) in &to_q[degree][j] {
-                    let k = monos.find(degree, e);
-                    q[k] = ring.add(q[k], ring.mul(x, *y));
+                    sum[monos.find(degree, e)].add(x, y);
                 }
             }
         }
-        for (k, &x) in q.iter().enumerate() {
+        let mut q = vec![[0; N]; width];
+        ring.reduce(&mut sum, &mut q);
+        for (k, x) in q.iter().enumerate() {
             let l = length(&monos.list[degree][k]).min(ring.r as usize);
             assert!(ring.val(x) >= l, "a correction is not in A");
         }
