@@ -64,6 +64,22 @@ The tables were computed by a version that kept everything in memory. The presen
 | 13 | 312 | 443 MB | 158 MB |
 | 13 | 369 | 1198 MB | 354 MB |
 
+**Less memory for large p.** Two options cut the memory about in half, for about 1.8 times the processor time:
+
+- `ODDNOV_PRODUCTS=0` computes only the products with α₁ and `ODDNOV_PRODUCTS=1` only those with β₁. The two outputs differ only in their lines `M`, and
+  `cat A.txt; grep '^M' B.txt` gives the output of one run with both. With α₁ alone only one degree of the resolution is kept beside the values, instead of p.
+- The kept values are stored as p^v and the bytes of the rest; most are divisible by a high power of p. This is always on.
+
+`ODDNOV_MEMORY=1` reports after each batch of degrees what is in memory.
+
+| p | t ≤ | Before | α₁ only | β₁ only |
+|---|---|---|---|---|
+| 17 | 540 | 592 MB | 222 MB | 311 MB |
+| 17 | 573 | 792 MB | 291 MB | 416 MB |
+| 23 | 697 | 281 MB | 104 MB | 141 MB |
+
+(One thread each, on a machine with other work; the same output in every case.)
+
 `python3 scripts/far.py P FIRST_T --minutes 60 --gigabytes 32` looks for the largest range within limits: short runs, a fit, then the long one, each limited by the system (Linux with systemd).
 
 ## How it works
