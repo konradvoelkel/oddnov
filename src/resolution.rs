@@ -95,6 +95,34 @@ impl<const N: usize> Sparse<N> {
     }
 }
 
+/// The same in less space, for the values that are kept to the end; at most 2^16 columns.
+struct Packed<const N: usize> {
+    start: Vec<u32>,
+    index: Vec<u16>,
+    value: Vec<Int<N>>,
+}
+
+impl<const N: usize> Packed<N> {
+    fn new(m: &Matrix<N>) -> Self {
+        assert!(m.cols <= 1 << 16);
+        let n = m.a.iter().filter(|x| !zero(x)).count();
+        let mut out = Self { start: Vec::with_capacity(m.rows + 1), index: Vec::with_capacity(n), value: Vec::with_capacity(n) };
+        out.start.push(0);
+        for i in 0..m.rows {
+            for (j, x) in m.row(i).iter().enumerate().filter(|(_, x)| !zero(x)) {
+                out.index.push(j as u16);
+                out.value.push(*x);
+            }
+            out.start.push(out.index.len() as u32);
+        }
+        out
+    }
+    fn row(&self, i: usize) -> impl Iterator<Item = (usize, &Int<N>)> {
+        let range = self.start[i] as usize..self.start[i + 1] as usize;
+        self.index[range.clone()].iter().map(|&j| j as usize).zip(&self.value[range])
+    }
+}
+
 /// f(0), .., f(n - 1), computed by several threads, the last ones first.
 pub fn parallel<T: Send>(threads: usize, n: usize, f: impl Fn(usize) -> T + Sync) -> Vec<T> {
     if threads < 2 || n < 2 {
@@ -419,8 +447,8 @@ fn offsets(monos: &Monos, gens: &[usize], t: usize) -> (Vec<usize>, usize) {
 
 /// delta_y in one degree, and the sums phi of `lower_terms`.
 struct Value<const N: usize> {
-    delta: Sparse<N>,
-    phi: Sparse<N>,
+    delta: Packed<N>,
+    phi: Packed<N>,
 }
 
 impl<const N: usize> Value<N> {
@@ -428,7 +456,7 @@ impl<const N: usize> Value<N> {
         for (x, &y) in part.a.iter_mut().zip(&delta.a) {
             *x = ring.add(*x, y);
         }
-        Self { delta: Sparse::new(delta), phi: Sparse::new(&part) }
+        Self { delta: Packed::new(delta), phi: Packed::new(&part) }
     }
 }
 
@@ -463,13 +491,10 @@ fn lower_terms<const N: usize>(
                 let mut power = monos.list[below - f_degree][term.g as usize];
                 power[0] += a as u16;
                 let row = delta[u - g].delta.row(starts[u - g][x] + monos.find(e_degree - f_degree, &power));
-                if row.is_empty() {
-                    continue;
-                }
                 let f = &monos.list[f_degree][term.f as usize];
                 let list = &monos.list[u - g + excess];
                 for (h, v) in row {
-                    sum[monos.find(t - g + excess, &add(f, &list[*h as usize]))].add(&term.c, v);
+                    sum[monos.find(t - g + excess, &add(f, &list[h]))].add(&term.c, v);
                 }
             }
             let place = (at + position) * width..(at + position + 1) * width;
@@ -480,7 +505,7 @@ fn lower_terms<const N: usize>(
                 let c = &unit.binomial[a][i];
                 let list = &monos.list[u - g + excess];
                 for (h, v) in delta[u - g].phi.row(starts[u - g][x] + monos.find(e_degree - i, &rest)) {
-                    let mut f = list[*h as usize];
+                    let mut f = list[h];
                     f[0] += i as u16;
                     sum[monos.find(t - g + excess, &f)].add(c, v);
                 }

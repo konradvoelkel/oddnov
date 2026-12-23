@@ -41,6 +41,11 @@ stored as runs under multiplication by v_0 = p, and only their entries that are 
 as many 64-bit words as p^R needs. The program stops ("R is too small") if classes in s and s + 1 of the same degree are R or more filtrations apart.
 Older versions, with one word and without this test, missed differentials at p = 17, 19 and 23 silently.
 
+**One sweep.** The program goes through the degrees once: the resolution, the spectral sequence and the products into degree t. A product by a class of degree b needs the
+degrees t and t - b only, so d, the images, the boundaries and the maps are kept for a window as long as the largest b (p, if no other class is given). To the end stay only the
+values delta and phi of the resolution and of each map. This takes about a third of the memory of the version before (branch point a1e9893), with the same output and
+processor time.
+
 ## 3. What is asserted
 
 dd = 0 and that chain maps commute with d, modulo p^R; corrections have values in A; the filtration is preserved; line 1 is the image of J
@@ -61,13 +66,11 @@ dd = 0 and that chain maps commute with d, modulo p^R; corrections have values i
 
 `scripts/far.py P FIRST_T --minutes 60 --gigabytes 32` finds the largest range within limits: short runs, a fit, then the long one, each limited by the system.
 
-| p | T | R | time, one thread | memory |
-|---|---|---|---|---|
-| 5 | 105 | 20 | 34 s | 0.5 GB |
-| 11 | 280 | 32 | 35 s | 0.8 GB |
-| 13 | 260 | 30 | 5 s | |
-| 19 | 450 | 41 | 16 s | 0.5 GB |
-| 23 | 620 | 53 | 35 s | 0.6 GB |
+| p | T | R | processor time | memory | memory before the one sweep |
+|---|---|---|---|---|---|
+| 11 | 220 | 32 | 7.1 s | 75 MB | 190 MB |
+| 13 | 312 | 30 | | 158 MB | 443 MB |
+| 13 | 369 | 30 | | 354 MB | 1198 MB |
 
 ## 6. Limits
 
