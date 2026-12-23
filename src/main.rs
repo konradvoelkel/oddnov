@@ -81,6 +81,9 @@ fn run<const N: usize>(ring: ring::Ring<N>, text: &[String]) {
             let b: Vec<usize> = target.iter().map(|b| b.2).collect();
             // t + 1 is more than the length of any monomial.
             let new = novikov::differentials(ring, &m, &a, &b, t + 1, row.last().unwrap_or(&empty));
+            if let Some(before) = row.last_mut() {
+                before.compress();
+            }
             for x in &new.pairs {
                 let _ = writeln!(
                     text, "E {s} {t} {} {} {} {} {} {} {}", x.k, q * t - s, s + x.k, name(s, t, x.k, source[x.source]),
@@ -110,6 +113,9 @@ fn run<const N: usize>(ring: ring::Ring<N>, text: &[String]) {
                 }
             }
             row.push(new);
+        }
+        if let Some(x) = row.last_mut() {
+            x.compress();
         }
         // A differential d_r with r > R is not seen. Its source and target would then both be listed as classes, the
         // target at least R filtrations above the source. If there is no such pair, nothing was missed.

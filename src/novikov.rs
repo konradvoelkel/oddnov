@@ -49,6 +49,20 @@ pub struct Pair {
     pub target: usize,
 }
 
+type Terms<const N: usize> = Vec<(u32, Int<N>)>;
+
+fn terms<const N: usize>(v: &[Int<N>]) -> Terms<N> {
+    v.iter().enumerate().filter(|(_, x)| !zero(x)).map(|(i, x)| (i as u32, *x)).collect()
+}
+
+/// a - c b
+fn subtract_terms<const N: usize>(ring: Ring<N>, a: &mut [Int<N>], c: &Int<N>, b: &Terms<N>) {
+    let c = ring.neg(c);
+    for (i, y) in b {
+        a[*i as usize] = ring.add(a[*i as usize], ring.mul(&c, y));
+    }
+}
+
 /// The elements p^k z, whose p^k dz have their first term in the filtrations `to` from `low` to `high`,
 /// k = to - shift. Multiplication by v_0 = p mostly does nothing else, so there are few of these.
 struct Run<const N: usize> {
@@ -57,6 +71,8 @@ struct Run<const N: usize> {
     shift: usize,
     z: Arc<Vec<Int<N>>>,
     dz: Arc<Vec<Int<N>>>,
+    /// dz without the zeros, once `compress` has replaced it.
+    terms: Terms<N>,
 }
 
 /// By the position of the first term.
@@ -70,7 +86,7 @@ impl<const N: usize> Table<N> {
         let same = |r: &&mut Run<N>| r.low == to + 1 && r.shift == to - k && (Arc::ptr_eq(&r.dz, &dz) || r.dz == dz) && (Arc::ptr_eq(&r.z, &z) || r.z == z);
         match self.0[c].iter_mut().find(same) {
             Some(r) => r.low = to,
-            None => self.0[c].push(Run { low: to, high: to, shift: to - k, z, dz }),
+            None => self.0[c].push(Run { low: to, high: to, shift: to - k, z, dz, terms: Vec::new() }),
         }
     }
 }
@@ -82,6 +98,8 @@ pub struct Boundaries<const N: usize> {
     table: Table<N>,
     /// By the position of the first term, for the filtrations from `top` on.
     echelon: Vec<Option<(Vec<Int<N>>, Vec<Int<N>>)>>,
+    /// The second parts without the zeros, once `compress` has replaced them.
+    last: Vec<Terms<N>>,
     /// Only those with to > k, i.e. d_r with r > 1.
     pub pairs: Vec<Pair>,
     /// Elements on which all differentials (of length <= R) vanish and that are no targets: filtration,
@@ -91,7 +109,16 @@ pub struct Boundaries<const N: usize> {
 
 impl<const N: usize> Boundaries<N> {
     pub fn empty() -> Self {
-        Self { top: 0, table: Table(Vec::new()), echelon: Vec::new(), pairs: Vec::new(), permanent: Vec::new() }
+        Self { top: 0, table: Table(Vec::new()), echelon: Vec::new(), last: Vec::new(), pairs: Vec::new(), permanent: Vec::new() }
+    }
+    /// What `class_of` needs of d: W_{s-1} -> W_s, in less space. `differentials` has to be done with it.
+    pub fn compress(&mut self) {
+        for r in self.table.0.iter_mut().flatten() {
+            r.terms = terms(&r.dz);
+            r.dz = Arc::new(Vec::new());
+        }
+        self.last = self.echelon.iter().map(|x| x.as_ref().map_or(Vec::new(), |x| terms(&x.1))).collect();
+        self.echelon = Vec::new();
     }
 }
 
@@ -213,11 +240,11 @@ pub fn differentials<const N: usize>(
     let none = Arc::new(Vec::new());
     table.0.iter_mut().flatten().for_each(|x| x.z = none.clone());
     echelon.iter_mut().flatten().for_each(|x| x.0 = Vec::new());
-    Boundaries { top, table, echelon, pairs, permanent }
+    Boundaries { top, table, echelon, last: Vec::new(), pairs, permanent }
 }
 
 /// The class of the cocycle p^k v of W_s, as a combination of the classes `cycles.permanent`;
-/// `before`: d on W_{s-1}. The coefficients are integers modulo p^R.
+/// `before`: d on W_{s-1}, compressed. The coefficients are integers modulo p^R.
 pub fn class_of<const N: usize>(ring: Ring<N>, before: &Boundaries<N>, cycles: &Boundaries<N>, k: usize, mut v: Vec<Int<N>>) -> Vec<Int<N>> {
     let index: HashMap<(usize, usize), usize> = cycles.permanent.iter().enumerate().map(|(i, x)| ((x.0, x.1), i)).collect();
     let mut out = vec![[0; N]; cycles.permanent.len()];
@@ -232,32 +259,36 @@ pub fn class_of<const N: usize>(ring: Ring<N>, before: &Boundaries<N>, cycles: &
         }
         let to = k + a;
         if to >= before.top {
-            let (_, b) = before.echelon[c].as_ref().expect("a cocycle in high filtration is a coboundary");
+            let b = &before.last[c];
+            assert!(!b.is_empty(), "a cocycle in high filtration is a coboundary");
             let x = v[c];
-            subtract(ring, &mut v, &x, b);
+            subtract_terms(ring, &mut v, &x, b);
             continue;
         }
+        let of_cycle;
         let (low, b, i) = match before.table.get(to, c) {
-            Some(b) => (to - b.shift, &b.dz, None),
+            Some(b) => (to - b.shift, &b.terms, None),
             None => {
                 let i = *index.get(&(to, c)).expect("the first term of a cocycle");
-                (to, &cycles.permanent[i].2, Some(i))
+                of_cycle = terms(&cycles.permanent[i].2);
+                (to, &of_cycle, Some(i))
             }
         };
         // p^k v and p^low b have the same first term up to a unit; low >= k is not needed: v is divisible then.
-        let unit = ring.mul(&ring.divide(&v[c], a), &ring.inv(&ring.divide(&b[c], to - low)));
+        let first = b.iter().find(|x| x.0 as usize == c).expect("the first term").1;
+        let unit = ring.mul(&ring.divide(&v[c], a), &ring.inv(&ring.divide(&first, to - low)));
         if low >= k {
-            subtract(ring, &mut v, &ring.mul(&unit, &ring.pow(low - k)), b);
+            subtract_terms(ring, &mut v, &ring.mul(&unit, &ring.pow(low - k)), b);
         } else {
             digits = digits.min((ring.r as usize - longest).checked_sub(k - low).expect("R is too small"));
-            let w: Vec<Int<N>> = b
+            let w: Terms<N> = b
                 .iter()
-                .map(|x| {
+                .map(|(i, x)| {
                     assert!(ring.val(x) >= k - low);
-                    ring.divide(x, k - low)
+                    (*i, ring.divide(x, k - low))
                 })
                 .collect();
-            subtract(ring, &mut v, &unit, &w);
+            subtract_terms(ring, &mut v, &unit, &w);
         }
         if let Some(i) = i {
             out[i] = ring.add(out[i], unit);
