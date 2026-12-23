@@ -1,11 +1,17 @@
-//! oddnov P T [R]: the algebraic Novikov spectral sequence at an odd prime P up to internal degree 2(P-1)T.
-//! Output: lines "E ..." (E_2 and its differentials) and "G ..." (Ext over BP_*BP).
+//! oddnov P T [R]: the algebraic Novikov spectral sequence at an odd prime P up to internal degree 2(P-1)T,
+//! and Ext over BP_*BP with multiplication by P, alpha_1 and beta_1.
+//! Output, one line each:
+//!   E s t k stem filtration name [r k' name']   an element of E_2, and its differential d_r if it has one
+//!   G s t stem exponents                        Ext^{s,2(P-1)t} = sum of Z/P^e
+//!   P, A, B s t name : c name + ...             P, alpha_1, beta_1 times an element of E_infinity in Ext
 mod mono;
 mod novikov;
 mod resolution;
 mod ring;
 
-use std::{collections::HashMap, time::Instant};
+use std::time::Instant;
+
+use novikov::Boundaries;
 
 fn main() {
     let args: Vec<u64> = std::env::args().skip(1).map(|a| a.parse().expect("a number")).collect();
@@ -14,53 +20,97 @@ fn main() {
     let ring = ring::Ring::new(p, args.get(2).map_or(most, |&r| r as u32));
     let q = 2 * (p as usize - 1);
     let clock = Instant::now();
+    let time = |what: &str| eprintln!("{:8.1}s {what}", clock.elapsed().as_secs_f64());
     let monos = mono::Monos::new(p, top);
     let changes = ring::base_changes(ring, &monos, top);
     let unit = ring::right_unit(ring, &monos, top);
-    eprintln!("tables {:.1}s, {} terms", clock.elapsed().as_secs_f64(), unit.iter().flatten().map(Vec::len).sum::<usize>());
+    time("tables");
     let res = resolution::Resolution::new(ring, &monos, &unit, &changes[1], top);
-    eprintln!("resolution {:.1}s, {} generators", clock.elapsed().as_secs_f64(), res.gens.iter().map(Vec::len).sum::<usize>());
-    println!("# p={p} T={top} R={} ; E s t k stem filtration name [r target] ; G s t stem exponents", ring.r);
+    time(&format!("resolution, {} generators", res.gens.iter().map(Vec::len).sum::<usize>()));
+    println!("# p={p} T={top} R={}", ring.r);
     let name = |s: usize, t: usize, k: usize, (x, j, l): (usize, usize, usize)| {
         let g = res.gens[s][x];
-        let e = &monos.list[t - g][j];
-        let mut v = format!("v0^{}", k - l);
-        for (i, a) in e.iter().enumerate().filter(|(_, a)| **a > 0) {
-            v += &format!(".v{}^{a}", i + 1);
+        let mut v = String::new();
+        if k > l {
+            v += &format!("v0^{}.", k - l);
+        }
+        for (i, a) in monos.list[t - g][j].iter().enumerate().filter(|(_, a)| **a > 0) {
+            v += &format!("v{}^{a}.", i + 1);
         }
         let first = res.gens[s].iter().position(|&h| h == g).unwrap();
         format!("{v}[{s};{g};{}]", x - first)
     };
+    let last = res.gens.len() - 1;
+    let bases: Vec<Vec<_>> = (0..=last).map(|s| (0..=top).map(|t| novikov::basis(&monos, &res.gens[s], t)).collect()).collect();
+    // By t and s: d on W_s.
+    let mut all: Vec<Vec<Boundaries>> = vec![Vec::new()];
+    let empty = Boundaries::default();
     for t in 1..=top {
-        // More than the length of any monomial.
-        let bound = t + 1;
-        let mut targets: HashMap<(usize, usize), ()> = HashMap::new();
-        for s in 0..res.gens.len() - 1 {
-            let source = novikov::basis(&monos, &res.gens[s], t);
-            let target = novikov::basis(&monos, &res.gens[s + 1], t);
-            if source.is_empty() {
-                break;
-            }
+        let mut row: Vec<Boundaries> = Vec::new();
+        for s in 0..last {
+            let (source, target) = (&bases[s][t], &bases[s + 1][t]);
             let m = novikov::in_q(ring, &monos, &res, &changes, s, t);
             let a: Vec<usize> = source.iter().map(|b| b.2).collect();
             let b: Vec<usize> = target.iter().map(|b| b.2).collect();
-            let (pairs, permanent) = novikov::differentials(ring, &m, &a, &b, bound, &targets);
-            targets = pairs.iter().map(|x| ((x.to, x.target), ())).collect();
-            for x in pairs.iter().filter(|x| x.to > x.k) {
+            // t + 1 is more than the length of any monomial.
+            let new = novikov::differentials(ring, &m, &a, &b, t + 1, row.last().unwrap_or(&empty));
+            for x in new.pairs.iter().filter(|x| x.to > x.k) {
                 println!(
                     "E {s} {t} {} {} {} {} {} {} {}", x.k, q * t - s, s + x.k, name(s, t, x.k, source[x.source]),
                     x.to - x.k + 1, x.to, name(s + 1, t, x.to, target[x.target])
                 );
             }
-            for (k, j) in permanent {
+            for &(k, j, _) in &new.permanent {
                 println!("E {s} {t} {k} {} {} {}", q * t - s, s + k, name(s, t, k, source[j]));
             }
-            match novikov::groups(ring, &m, &a, &b) {
-                Some(g) if g.is_empty() => {}
-                Some(g) => println!("G {} {t} {} {}", s + 1, q * t - s - 1, g.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(",")),
-                None => println!("G {} {t} {} ?", s + 1, q * t - s - 1),
+            if s > 0 {
+                let times_p: Vec<Vec<u64>> = new
+                    .permanent
+                    .iter()
+                    .map(|(k, _, z)| novikov::class_of(ring, &row[s - 1], &new, k + 1, z.clone()))
+                    .collect();
+                for (x, y) in new.permanent.iter().zip(&times_p) {
+                    print(ring, "P", s, t, &name(s, t, x.0, source[x.1]), y, |i| name(s, t, new.permanent[i].0, source[new.permanent[i].1]));
+                }
+                let g = novikov::structure(ring, &times_p);
+                if !g.is_empty() {
+                    println!("G {s} {t} {} {}", q * t - s, g.iter().map(|e| e.to_string()).collect::<Vec<_>>().join(","));
+                }
+                // The same groups as elementary divisors of a matrix, where the digits suffice.
+                if let Some(h) = novikov::groups(ring, &novikov::in_q(ring, &monos, &res, &changes, s - 1, t), &bases[s - 1][t].iter().map(|b| b.2).collect::<Vec<_>>(), &a) {
+                    assert_eq!(g, h, "two ways to the group s = {s}, t = {t}");
+                }
+            }
+            row.push(new);
+        }
+        all.push(row);
+    }
+    time("spectral sequence and groups");
+    for (letter, a, b) in [("A", 1, 1), ("B", 2, p as usize)] {
+        let generator = res.gens[a].iter().position(|&g| g == b).unwrap();
+        let map = res.chain_map(ring, &monos, &unit, &changes[1], a, generator);
+        for t in 1..=top - b {
+            for s in 1..map.len() {
+                let from = &all[t][s];
+                if from.permanent.is_empty() {
+                    continue;
+                }
+                let m = novikov::map_in_q(ring, &monos, &res, &changes, &map[s][t], (s, t), (s + a, t + b));
+                for (k, j, z) in &from.permanent {
+                    let v = resolution::Matrix { rows: 1, cols: z.len(), a: z.clone() }.times(ring, &m).a;
+                    let y = novikov::class_of(ring, &all[t + b][s + a - 1], &all[t + b][s + a], *k, v);
+                    let to = &all[t + b][s + a].permanent;
+                    print(ring, letter, s, t, &name(s, t, *k, bases[s][t][*j]), &y, |i| name(s + a, t + b, to[i].0, bases[s + a][t + b][to[i].1]));
+                }
             }
         }
+        time(&format!("multiplication {letter}"));
     }
-    eprintln!("total {:.1}s", clock.elapsed().as_secs_f64());
+}
+
+fn print(ring: ring::Ring, letter: &str, s: usize, t: usize, x: &str, y: &[u64], name: impl Fn(usize) -> String) {
+    let sum: Vec<String> = y.iter().enumerate().filter(|(_, c)| **c != 0).map(|(i, c)| format!("{} {}", c % ring.p.pow(3), name(i))).collect();
+    if !sum.is_empty() {
+        println!("{letter} {s} {t} {x} : {}", sum.join(" + "));
+    }
 }
