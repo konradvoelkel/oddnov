@@ -24,3 +24,6 @@ for l in open(sys.argv[1]):
     if t<=N: mine[(n,f,s,r)]+=1
 print('unparsed',bad,'max t',mx,'mine',sum(mine.values()),'ref',sum(ref.values()),'common',sum((mine&ref).values()))
 print('only mine',sorted((mine-ref).items())[:12]); print('only ref',sorted((ref-mine).items())[:12])
+
+d=[x for x in list((mine-ref))+list((ref-mine)) if x[0]!=0]
+print('least filtration of a difference outside stem 0:',min((x[1] for x in d),default=None), 'number', len(d))
