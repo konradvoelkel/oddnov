@@ -13,7 +13,7 @@ One file for each prime, the output of `oddnov P T`, packed with gzip.
 | `19.txt.gz` | 659 | 23,688 |
 | `23.txt.gz` | 812 | 35,698 |
 
-They were computed on 2026-12-23 by an earlier version (commit `fea9dff`). The present version gives the same files for p = 3 and p = 11;
+They were computed on 2026-12-23 by an earlier version (commit `fea9dff`). The present version gives the same files for p = 3, 7 and 11;
 `scripts/check.sh data` compares it with all of them in a shorter range; README, section "Checks", says how
 far the two were compared at all.
 
