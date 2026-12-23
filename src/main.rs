@@ -3,6 +3,8 @@
 //! (all elements of the basis there). The integers are taken modulo P^R; R = 0 stands for the largest R
 //! for which the numbers have as many words as for R = 2P + 2. The program stops if R is too small.
 //! ODDNOV_THREADS: the number of threads (1 if not given). The output does not depend on it.
+//! ODDNOV_PRODUCTS: which products, e.g. 0 (alpha_1 only) or 1 (beta_1 only); all if not given.
+//! ODDNOV_MEMORY: report what is kept in memory after each batch of degrees.
 //! Output, one line each:
 //!   E s t k stem filtration name [r k' name']   an element of E_2, and its differential d_r if it has one
 //!   G s t stem exponents                        Ext^{s,2(P-1)t} = sum of Z/P^e
@@ -62,12 +64,21 @@ fn run<const N: usize>(ring: ring::Ring<N>, text: &[String]) {
         assert!((n + s) % q == 0, "no class in this degree");
         by.push((s, (n + s) / q));
     }
+    // ODDNOV_PRODUCTS: the products to compute, as positions in this list (0: alpha_1, 1: beta_1, 2.. the classes
+    // given); all if not given. The window is as long as the largest of their degrees, so alpha_1 alone needs
+    // much less memory. Runs with other products differ only in the lines M.
+    if let Ok(list) = std::env::var("ODDNOV_PRODUCTS") {
+        let chosen: Vec<usize> =
+            list.split(',').map(|x| x.trim().parse().expect("ODDNOV_PRODUCTS: numbers")).collect();
+        assert!(chosen.iter().all(|&i| i < by.len()), "ODDNOV_PRODUCTS: no such product");
+        by = chosen.iter().map(|&i| by[i]).collect();
+    }
     let context = Context { ring, monos: &monos, changes: &changes, q };
     let mut res = resolution::Resolution::new(ring, top);
     // One sweep over the degrees, `batch` of them at a time: the resolution, the spectral sequence, the products
     // into these degrees. A product by a class of degree b needs the degrees t and t - b, so what is kept from the
     // degrees before is a window as long as the largest b, and the values that define the resolution and the maps.
-    let window = by.iter().map(|x| x.1).max().unwrap();
+    let window = by.iter().map(|x| x.1).max().unwrap_or(1);
     let batch = threads.max(1);
     let mut rows: Vec<Row<N>> = vec![Row::default()];
     let mut maps: Vec<Vec<Product<N>>> = by.iter().map(|_| Vec::new()).collect();
@@ -133,8 +144,14 @@ fn run<const N: usize>(ring: ring::Ring<N>, text: &[String]) {
             let sum = |i: usize| mb(maps.iter().map(|x| x[i]).sum());
             let rows: usize = rows.iter().flat_map(|r| &r.all).map(Boundaries::bytes).sum();
             eprintln!(
-                "memory t={} MB: d {} images {} delta {} phi {} | maps out {} delta {} phi {} | boundaries {}",
+                "memory t={} MB: now {} d {} images {} delta {} phi {} | maps out {} delta {} phi {} | boundaries {}",
                 degrees[degrees.len() - 1],
+                std::fs::read_to_string("/proc/self/status")
+                    .unwrap_or_default()
+                    .lines()
+                    .find_map(|l| l.strip_prefix("VmRSS:")?.trim().strip_suffix(" kB")?.parse::<usize>().ok())
+                    .unwrap_or(0)
+                    / 1000,
                 mb(d),
                 mb(images),
                 mb(delta),

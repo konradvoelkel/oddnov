@@ -62,6 +62,9 @@ pub struct Ring<const N: usize> {
     word_mod_p: u64,
     /// By e: the form of p^e, and 1/p^e modulo 2^(64 N).
     powers: &'static [Int<N>],
+    /// By e: p^e as an integer, and the number of bytes of a number below p^(R - e).
+    plain_powers: &'static [Int<N>],
+    pub bytes_below: &'static [u8],
     inverses: &'static [Int<N>],
     /// The integers modulo p, p^2, ..
     smaller: &'static [Ring<N>],
@@ -140,6 +143,8 @@ impl<const N: usize> Ring<N> {
                 square_mod_p: 0,
                 word_mod_p: ((1u128 << 64) % p as u128) as u64,
                 powers: &[],
+                plain_powers: &[],
+                bytes_below: &[],
                 inverses,
                 smaller: &[],
             };
@@ -156,6 +161,15 @@ impl<const N: usize> Ring<N> {
                 powers.push(ring.mul(&powers[e - 1], &step));
             }
             ring.powers = powers.leak();
+            let mut plain = vec![unit];
+            for e in 1..r as usize {
+                plain.push(low_product(&plain[e - 1], &base));
+            }
+            ring.bytes_below = (0..=r)
+                .map(|e| ((r - e) as f64 * (p as f64).log2() / 8.0).ceil().min((8 * N) as f64) as u8)
+                .collect::<Vec<u8>>()
+                .leak();
+            ring.plain_powers = plain.leak();
             smaller.push(ring);
         }
         let smaller: &'static [Ring<N>] = smaller.leak();
@@ -296,6 +310,30 @@ impl<const N: usize> Ring<N> {
             return *a;
         }
         low_product(a, &self.inverses[e])
+    }
+    /// a = p^v w with w < p^(R - v), for a != 0: (v, w). The form of a number is divisible by p^v as an integer
+    /// if the number is, so w is short where v is large (`Packed`).
+    pub fn split(&self, a: &Int<N>) -> (usize, Int<N>) {
+        let v = self.val(a);
+        (v, self.divide(a, v))
+    }
+    /// The inverse of `split`, for w of `words` words.
+    #[inline(always)]
+    pub fn join(&self, v: usize, w: &Int<N>, words: usize) -> Int<N> {
+        if v == 0 {
+            return *w;
+        }
+        let a = &self.plain_powers[v];
+        let mut out = [0; N];
+        for i in 0..words {
+            let mut carry = 0u64;
+            for j in 0..N - i {
+                let x = w[i] as u128 * a[j] as u128 + out[i + j] as u128 + carry as u128;
+                out[i + j] = x as u64;
+                carry = (x >> 64) as u64;
+            }
+        }
+        out
     }
     /// The inverse of a unit.
     pub fn inv(&self, a: &Int<N>) -> Int<N> {
@@ -569,6 +607,35 @@ mod tests {
         series::<3>(19);
         series::<4>(23);
         series::<8>(3);
+    }
+
+    /// Every number is p^v w with w short (`split`), and `join` gives it back.
+    fn split_join<const N: usize>(p: u64) {
+        let ring = Ring::<N>::new(p, Ring::<N>::most(p));
+        let mut x = ring.of(12345);
+        for e in 0..ring.r as usize {
+            for _ in 0..20 {
+                x = ring.add(ring.mul(&x, &x), ring.of(7));
+                let y = ring.mul(&x, &ring.pow(e));
+                if zero(&y) {
+                    continue;
+                }
+                let (v, w) = ring.split(&y);
+                let length = ring.bytes_below[v] as usize;
+                let bytes: Vec<u8> = w.iter().flat_map(|x| x.to_le_bytes()).collect();
+                assert!(v >= e && bytes[length..].iter().all(|&b| b == 0));
+                assert!(ring.join(v, &w, length.div_ceil(8)) == y);
+            }
+        }
+    }
+
+    #[test]
+    fn short_numbers() {
+        split_join::<1>(3);
+        split_join::<2>(5);
+        split_join::<3>(17);
+        split_join::<4>(23);
+        split_join::<8>(3);
     }
 
     #[test]

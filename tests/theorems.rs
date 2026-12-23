@@ -2,11 +2,22 @@
 use std::{collections::BTreeMap, process::Command};
 
 fn run(p: usize, top: usize, r: usize, threads: usize) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_oddnov"))
-        .args([p, top, r].map(|x| x.to_string()))
-        .env("ODDNOV_THREADS", threads.to_string())
-        .output()
-        .unwrap();
+    run_with(p, top, r, threads, None)
+}
+
+fn run_with(
+    p: usize,
+    top: usize,
+    r: usize,
+    threads: usize,
+    products: Option<&str>,
+) -> (bool, String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oddnov"));
+    command.args([p, top, r].map(|x| x.to_string())).env("ODDNOV_THREADS", threads.to_string());
+    if let Some(x) = products {
+        command.env("ODDNOV_PRODUCTS", x);
+    }
+    let out = command.output().unwrap();
     (out.status.success(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
 }
 
@@ -106,4 +117,18 @@ fn too_few_digits() {
     let (good, _, error) = run(7, 71, 7, 1);
     assert!(!good && error.contains("R is too small"), "{error}");
     assert!(run(7, 70, 7, 1).0);
+}
+
+/// The products with alpha_1 and with beta_1 in two runs give the same lines as one run.
+#[test]
+fn products_in_two_runs() {
+    for (p, top) in [(3, 30), (7, 70)] {
+        let all = run(p, top, 0, 2);
+        let one = run_with(p, top, 0, 2, Some("0"));
+        let two = run_with(p, top, 0, 2, Some("1"));
+        assert!(all.0 && one.0 && two.0);
+        let merged = one.1
+            + &two.1.lines().filter(|l| l.starts_with("M ")).map(|l| format!("{l}\n")).collect::<String>();
+        assert!(merged == all.1, "p = {p}");
+    }
 }

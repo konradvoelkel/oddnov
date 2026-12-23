@@ -99,38 +99,124 @@ impl<const N: usize> Sparse<N> {
     }
 }
 
-/// The same in less space, for the values that are kept to the end; at most 2^16 columns.
-struct Packed<const N: usize> {
-    start: Vec<u32>,
-    index: Vec<u16>,
-    value: Vec<Int<N>>,
+/// The same in less space, for the values that are kept to the end; at most 2^16 columns. An entry p^v w,
+/// w < p^(R - v), is stored as v and the bytes of w (`Ring::split`): mostly v is large. There are many of these
+/// tables and most of their rows are empty, so each is one block of bytes (nothing if it has no entry):
+///   rows, entries, wide (u32 each); the first entry of each row i, as base[i / 32] (u32) + offset[i] (u16), or as
+///   u32 if `wide`; the columns (u16) and the valuations (u8) of the entries; the position of the bytes of every
+///   8th entry (u32); the bytes.
+struct Packed<const N: usize>(Box<[u8]>);
+
+fn read_u32(data: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(data[at..at + 4].try_into().unwrap())
+}
+
+fn read_u16(data: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes(data[at..at + 2].try_into().unwrap())
 }
 
 impl<const N: usize> Packed<N> {
-    fn new(m: &Matrix<N>) -> Self {
-        assert!(m.cols <= 1 << 16);
-        let n = m.a.iter().filter(|x| !zero(x)).count();
-        let mut out = Self {
-            start: Vec::with_capacity(m.rows + 1),
-            index: Vec::with_capacity(n),
-            value: Vec::with_capacity(n),
-        };
-        out.start.push(0);
-        for i in 0..m.rows {
-            for (j, x) in m.row(i).iter().enumerate().filter(|(_, x)| !zero(x)) {
-                out.index.push(j as u16);
-                out.value.push(*x);
+    fn new(ring: Ring<N>, m: &Matrix<N>) -> Self {
+        assert!(m.cols <= 1 << 16 && N <= 8);
+        let mut starts = Vec::with_capacity(m.rows + 1);
+        let (mut index, mut valuation, mut at, mut bytes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for i in 0..=m.rows {
+            starts.push(index.len() as u32);
+            if i == m.rows {
+                break;
             }
-            out.start.push(out.index.len() as u32);
+            for (j, x) in m.row(i).iter().enumerate().filter(|(_, x)| !zero(x)) {
+                let (v, w) = ring.split(x);
+                let length = ring.bytes_below[v] as usize;
+                let all: Vec<u8> = w.iter().flat_map(|x| x.to_le_bytes()).collect();
+                assert!(all[length..].iter().all(|&b| b == 0), "a number is too long");
+                if index.len() % 8 == 0 {
+                    at.push(bytes.len() as u32);
+                }
+                index.push(j as u16);
+                valuation.push(v as u8);
+                bytes.extend_from_slice(&all[..length]);
+            }
         }
-        out
+        if index.is_empty() {
+            return Self(Box::new([]));
+        }
+        let base: Vec<u32> = starts.iter().step_by(32).copied().collect();
+        let wide = starts.iter().enumerate().any(|(i, &s)| s - base[i / 32] > u16::MAX as u32);
+        let mut out = Vec::new();
+        for x in [m.rows as u32, index.len() as u32, wide as u32] {
+            out.extend_from_slice(&x.to_le_bytes());
+        }
+        if wide {
+            starts.iter().for_each(|s| out.extend_from_slice(&s.to_le_bytes()));
+        } else {
+            base.iter().for_each(|s| out.extend_from_slice(&s.to_le_bytes()));
+            for (i, s) in starts.iter().enumerate() {
+                out.extend_from_slice(&((s - base[i / 32]) as u16).to_le_bytes());
+            }
+        }
+        index.iter().for_each(|j| out.extend_from_slice(&j.to_le_bytes()));
+        out.extend_from_slice(&valuation);
+        at.iter().for_each(|s| out.extend_from_slice(&s.to_le_bytes()));
+        out.extend_from_slice(&bytes);
+        Self(out.into_boxed_slice())
     }
     fn bytes(&self) -> usize {
-        self.start.capacity() * 4 + self.index.capacity() * 2 + self.value.capacity() * size_of::<Int<N>>()
+        self.0.len() + size_of::<Self>()
     }
-    fn row(&self, i: usize) -> impl Iterator<Item = (usize, &Int<N>)> {
-        let range = self.start[i] as usize..self.start[i + 1] as usize;
-        self.index[range.clone()].iter().map(|&j| j as usize).zip(&self.value[range])
+    /// The positions of the parts: row starts, columns, valuations, positions of the bytes, bytes.
+    #[inline(always)]
+    fn layout(&self) -> (usize, usize, usize, usize, usize, usize, bool) {
+        let d = &self.0;
+        let (rows, n, wide) = (read_u32(d, 0) as usize, read_u32(d, 4) as usize, read_u32(d, 8) == 1);
+        let starts = 12;
+        let index =
+            starts + if wide { 4 * (rows + 1) } else { 4 * rows.div_ceil(32).max(1) + 2 * (rows + 1) };
+        let base_len = if rows % 32 == 0 { rows / 32 + 1 } else { rows.div_ceil(32) };
+        let index = if wide { index } else { starts + 4 * base_len + 2 * (rows + 1) };
+        let valuation = index + 2 * n;
+        let at = valuation + n;
+        let bytes = at + 4 * n.div_ceil(8);
+        (starts, index, valuation, at, bytes, base_len, wide)
+    }
+    #[inline(always)]
+    fn start(&self, i: usize, starts: usize, base_len: usize, wide: bool) -> usize {
+        let d = &self.0;
+        if wide {
+            read_u32(d, starts + 4 * i) as usize
+        } else {
+            (read_u32(d, starts + 4 * (i / 32)) + read_u16(d, starts + 4 * base_len + 2 * i) as u32) as usize
+        }
+    }
+    fn row(&self, ring: Ring<N>, i: usize) -> impl Iterator<Item = (usize, Int<N>)> {
+        let d = &self.0;
+        let (mut first, mut last, mut pos) = (0, 0, 0);
+        let (mut index, mut valuation) = (0, 0);
+        if !d.is_empty() {
+            let (starts, ix, val, at, bytes, base_len, wide) = self.layout();
+            (index, valuation) = (ix, val);
+            first = self.start(i, starts, base_len, wide);
+            last = self.start(i + 1, starts, base_len, wide);
+            if first < last {
+                pos = bytes + read_u32(d, at + 4 * (first / 8)) as usize;
+                for e in first / 8 * 8..first {
+                    pos += ring.bytes_below[d[valuation + e] as usize] as usize;
+                }
+            }
+        }
+        (first..last).map(move |e| {
+            let v = d[valuation + e] as usize;
+            let length = ring.bytes_below[v] as usize;
+            let mut buffer = [0u8; 64];
+            buffer[..length].copy_from_slice(&d[pos..pos + length]);
+            pos += length;
+            let words = length.div_ceil(8);
+            let mut w = [0u64; N];
+            for (k, x) in w.iter_mut().enumerate().take(words) {
+                *x = u64::from_le_bytes(buffer[8 * k..8 * k + 8].try_into().unwrap());
+            }
+            (read_u16(d, index + 2 * e) as usize, ring.join(v, &w, words))
+        })
     }
 }
 
@@ -270,12 +356,12 @@ impl<const N: usize> Resolution<N> {
             // Only values from lower degrees are needed for this, so all s can be treated at once.
             let work: Vec<(usize, usize)> =
                 (1..=last).flat_map(|s| (0..gens[s].len()).map(move |y| (s, y))).collect();
-            let mut known = parallel(threads, work.len(), |i| {
+            let known = parallel(threads, work.len(), |i| {
                 let (s, y) = work[i];
                 let (source, height) = offsets(monos, &gens[s - 1], t);
                 lower_terms(ring, monos, unit, &gens[s - 1], &delta[s][y], gens[s][y], 0, t, &source, height)
-            })
-            .into_iter();
+            });
+            let mut known = known.into_iter();
             for s in 1..=last {
                 let height = offsets(monos, &gens[s - 1], t).1;
                 let mut columns = Vec::new();
@@ -549,7 +635,7 @@ impl<const N: usize> Value<N> {
         for (x, &y) in part.a.iter_mut().zip(&delta.a) {
             *x = ring.add(*x, y);
         }
-        Self { delta: Packed::new(delta), phi: Packed::new(&part) }
+        Self { delta: Packed::new(ring, delta), phi: Packed::new(ring, &part) }
     }
 }
 
@@ -591,11 +677,12 @@ fn lower_terms<const N: usize>(
                 let u = t - f_degree;
                 let mut power = monos.list[below - f_degree][term.g as usize];
                 power[0] += a as u16;
-                let row = delta[u - g].delta.row(starts[u - g][x] + monos.find(e_degree - f_degree, &power));
+                let row =
+                    delta[u - g].delta.row(ring, starts[u - g][x] + monos.find(e_degree - f_degree, &power));
                 let f = &monos.list[f_degree][term.f as usize];
                 let list = &monos.list[u - g + excess];
                 for (h, v) in row {
-                    sum[monos.find(t - g + excess, &add(f, &list[h]))].add(&term.c, v);
+                    sum[monos.find(t - g + excess, &add(f, &list[h]))].add(&term.c, &v);
                 }
             }
             let place = (at + position) * width..(at + position + 1) * width;
@@ -605,10 +692,10 @@ fn lower_terms<const N: usize>(
                 rest[0] = (a - i) as u16;
                 let c = &unit.binomial[a][i];
                 let list = &monos.list[u - g + excess];
-                for (h, v) in delta[u - g].phi.row(starts[u - g][x] + monos.find(e_degree - i, &rest)) {
+                for (h, v) in delta[u - g].phi.row(ring, starts[u - g][x] + monos.find(e_degree - i, &rest)) {
                     let mut f = list[h];
                     f[0] += i as u16;
-                    sum[monos.find(t - g + excess, &f)].add(c, v);
+                    sum[monos.find(t - g + excess, &f)].add(c, &v);
                 }
             }
             ring.reduce(&mut sum, &mut out.a[place.clone()]);
