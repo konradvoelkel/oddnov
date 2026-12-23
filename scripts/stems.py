@@ -2,6 +2,8 @@
 
 stems.py OUTPUT SEEDS [TABLE]
 
+SEEDS "toda" stands for Toda's differential d_{2p-1}(beta_{p/p}) = alpha_1 beta_1^p (up to a unit) alone.
+
 SEEDS: lines "r stem.s:v -> stem.s:w  # source", v and w vectors "1,0,.." in the basis in which OUTPUT lists the
 elements (order of the E lines). A line "r stem.s:v ->? stem.s:w" is counted once and not multiplied by anything.
 Each differential is multiplied by all products of the classes of OUTPUT ("M" lines); these are permanent
@@ -88,7 +90,9 @@ def main():
     full = {d: length(dead[d]) for d in basis}
     killed = defaultdict(int)
     seeds = defaultdict(list)
-    for line in open(sys.argv[2]):
+    n = q * p * p - 2
+    toda = [f"{q + 1} {n}.2:1 -> {n - 1}.{q + 3}:1"]
+    for line in toda if sys.argv[2] == "toda" else open(sys.argv[2]):
         line = line.split("#")[0].strip()
         if line:
             r, x, arrow, y = line.split()

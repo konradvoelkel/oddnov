@@ -2,7 +2,8 @@
 
 The algebraic Novikov spectral sequence and Ext over BP_*BP at an odd prime p, with multiplication by p and by any
 permanent class. A prototype. The method is that of [algnov](https://github.com/konradvoelkel/algnov) (its NOTE.md),
-written anew without anything special to p = 2; no code is shared. No dependencies, one thread.
+written anew without anything special to p = 2; no code is shared. No dependencies. `ODDNOV_THREADS` sets the number of threads (1 if not given); the output
+does not depend on it.
 
     cargo build --release
     target/release/oddnov 3 48 0 26.2 74.2 82.2 > 3-48.txt      # p = 3, t <= 48, products by beta_2, beta_5, beta_{6/3}
@@ -33,6 +34,13 @@ The filtration of A⊗X by I^k is the p-adic one of L⊗X, and the spectral sequ
 small k, by the first term of their boundary. The digits modulo p^R decide all d_r with r <= R. Ext is read off the classes with no
 differentials and p times each of them.
 
+With eta_R(l_1) = l_1 + t_1 one has d(l_1^a E) = sum_i binom(a, i) l_1^i phi_{a-i}(E), so only the monomials without l_1 need the right unit. Boundaries are
+stored as runs under multiplication by v_0 = p, and only their entries that are not 0.
+
+**The digits.** d_r is seen only if R > r, and from t = p^2 + 3p + 1 on there are differentials of length p. So R is at least 2p + 2 if it is not given, and integers have
+as many 64-bit words as p^R needs. The program stops ("R is too small") if classes in s and s + 1 of the same degree are R or more filtrations apart.
+Older versions, with one word and without this test, missed differentials at p = 17, 19 and 23 silently.
+
 ## 3. What is asserted
 
 dd = 0 and that chain maps commute with d, modulo p^R; corrections have values in A; the filtration is preserved; line 1 is the image of J
@@ -43,22 +51,25 @@ dd = 0 and that chain maps commute with d, modulo p^R; corrections have values i
 | Check | Result |
 |---|---|
 | Adams E_2, ranks, against `sseq` | p = 3 to stem 120, filtration 45: 5520 bidegrees; p = 5 to stem 200, filtration 40: 8200; no difference (`check_sseq.py`) |
+| the same in the Adem basis of `sseq` (its Milnor basis fails with an index error at p >= 7) | see the table below; no difference |
+| Lines 1 and 2, and all lines to stem (p^2 + p)q, against Ravenel's Theorems 5.2.6, 5.4.1 and 4.4.20 (`check_formulas.py`) | equal at every prime from 3 to 23, but for the last degree of Theorem 4.4.20 at p = 3, where the book contradicts itself (p. 279 f.) |
 | p = 3 against Belmont and Wang's data (`ebelmont/ANSS_data`), classes and differentials by stem, filtration, s and r | equal for t <= 39; from there on the other data stop at filtration 38 to 40 |
 | two values of R | the same output: p = 3, T = 36, R = 24 and 35; p = 5, T = 70, R = 18 and 24 |
 | Stable stems, with the published differentials of `scripts/seeds-*.txt` | p = 3: Ravenel's Table A3.4 in every stem to 108 but 107; p = 5: Table A3.5 in every stem to 404 |
 
-## 5. Time and memory (one thread)
+## 5. Time and memory
 
-| p | T | stems to about | time | memory |
+`scripts/far.py P FIRST_T --minutes 60 --gigabytes 32` finds the largest range within limits: short runs, a fit, then the long one, each limited by the system.
+
+| p | T | R | time, one thread | memory |
 |---|---|---|---|---|
-| 3 | 48 | 158 | 11 s | 0.7 GB |
-| 3 | 60 | 197 | 75 s | 3.8 GB |
-| 5 | 58 | 440 | 0.4 s | 0.1 GB |
-| 5 | 90 | 684 | 15 s | 2.5 GB |
-
-The memory is that of the reduced boundaries of all degrees, kept for the products. Without products none of it has to be kept.
+| 5 | 105 | 20 | 34 s | 0.5 GB |
+| 11 | 280 | 32 | 35 s | 0.8 GB |
+| 13 | 260 | 30 | 5 s | |
+| 19 | 450 | 41 | 16 s | 0.5 GB |
+| 23 | 620 | 53 | 35 s | 0.6 GB |
 
 ## 6. Limits
 
-p^R < 2^56, so R <= 35 at 3 and 24 at 5; the program stops if the digits do not suffice. The case t = 0 is left out. The names v^J[s;t;i] are addresses in this
+The case t = 0 is left out. The names v^J[s;t;i] are addresses in this
 resolution, not invariants. `scripts/stems.py` computes no differential: it takes published ones and multiplies them by permanent classes.
