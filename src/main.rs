@@ -70,7 +70,7 @@ fn main() {
                 let times_p: Vec<Vec<u64>> = new
                     .permanent
                     .iter()
-                    .map(|(k, _, z)| novikov::class_of(ring, &row[s - 1], &new, k + 1, z.clone()))
+                    .map(|(k, _, z)| novikov::class_of(ring, &row[s - 1], &new, k + 1, z.to_vec()))
                     .collect();
                 for (x, y) in new.permanent.iter().zip(&times_p) {
                     print(ring, "P", s, t, &name(s, t, x.0, source[x.1]), y, |i| name(s, t, new.permanent[i].0, source[new.permanent[i].1]));
@@ -113,7 +113,7 @@ fn main() {
                     }
                     let m = novikov::map_in_q(ring, &monos, &res, &changes, &map[s][t], (s, t), (s + a, t + b));
                     for (k, j, z) in &from.permanent {
-                        let v = resolution::Matrix { rows: 1, cols: z.len(), a: z.clone() }.times(ring, &m).a;
+                        let v = resolution::Matrix { rows: 1, cols: z.len(), a: z.to_vec() }.times(ring, &m).a;
                         let y = novikov::class_of(ring, &all[t + b][s + a - 1], &all[t + b][s + a], *k, v);
                         let to = &all[t + b][s + a].permanent;
                         print(ring, &letter, s, t, &name(s, t, *k, bases[s][t][*j]), &y, |i| name(s + a, t + b, to[i].0, bases[s + a][t + b][to[i].1]));

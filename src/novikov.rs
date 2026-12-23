@@ -1,5 +1,5 @@
 //! The algebraic Novikov spectral sequence and the groups Ext over BP_*BP, one degree (s, t) at a time.
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use crate::{
     mono::{length, Monos},
@@ -49,12 +49,12 @@ pub struct Pair {
     pub target: usize,
 }
 
-/// p^k z and p^k dz.
+/// p^k z and p^k dz. Neighbouring filtrations mostly share z and dz.
 #[derive(Clone)]
-pub struct Reduced {
-    pub k: usize,
-    pub z: Vec<u64>,
-    pub dz: Vec<u64>,
+struct Reduced {
+    k: usize,
+    z: Rc<Vec<u64>>,
+    dz: Rc<Vec<u64>>,
 }
 
 /// d: W_s -> W_{s+1} in one degree, reduced.
@@ -62,13 +62,13 @@ pub struct Reduced {
 pub struct Boundaries {
     top: usize,
     /// By the first term of dz, for filtrations below `top`.
-    pub table: HashMap<(usize, usize), Reduced>,
+    table: HashMap<(usize, usize), Reduced>,
     /// By the position of the first term, for the filtrations from `top` on.
     echelon: Vec<Option<(Vec<u64>, Vec<u64>)>>,
     pub pairs: Vec<Pair>,
     /// Elements on which all differentials (of length <= R) vanish and that are no targets: filtration,
     /// position, and the cocycle p^k z.
-    pub permanent: Vec<(usize, usize, Vec<u64>)>,
+    pub permanent: Vec<(usize, usize, Rc<Vec<u64>>)>,
 }
 
 /// The first of the entries with the least valuation.
@@ -123,15 +123,19 @@ pub fn differentials(
     let mut table: HashMap<(usize, usize), Reduced> = HashMap::new();
     let mut pairs = Vec::new();
     let mut permanent = Vec::new();
+    // By position: the element found in filtration k + 1. If it is divisible by p there, it is where the
+    // reduction in filtration k starts; mostly nothing has to be done.
+    let mut above: Vec<Option<(Rc<Vec<u64>>, Rc<Vec<u64>>)>> = vec![None; m.rows];
     for k in (0..top).rev() {
         for j in (0..m.rows).rev() {
             if length[j] > k || before.table.contains_key(&(k, j)) {
                 continue;
             }
-            let mut dz = m.row(j).to_vec();
-            let mut z = unit_vector(j);
+            let start = above[j].take().filter(|(z, _)| z.iter().zip(length).all(|(&x, &l)| l <= k || ring.val(x) + k >= l));
+            let (mut z, mut dz) = start.unwrap_or_else(|| (Rc::new(unit_vector(j)), Rc::new(m.row(j).to_vec())));
             loop {
                 let Some((v, c)) = lead(ring, &dz) else {
+                    above[j] = Some((z.clone(), dz));
                     permanent.push((k, j, z));
                     break;
                 };
@@ -139,8 +143,8 @@ pub fn differentials(
                 if to >= top {
                     let (bz, b) = echelon[c].as_ref().expect("the complex is exact modulo p");
                     let x = dz[c];
-                    subtract(ring, &mut dz, x, b);
-                    subtract(ring, &mut z, x, bz);
+                    subtract(ring, Rc::make_mut(&mut dz).as_mut_slice(), x, b);
+                    subtract(ring, Rc::make_mut(&mut z).as_mut_slice(), x, bz);
                 } else if let Some(b) = table.get(&(to, c)) {
                     // p^k dz and p^b.k b.dz have the same first term up to a unit.
                     let shift = ring.pow(b.k - k);
@@ -149,17 +153,22 @@ pub fn differentials(
                         let y = b.dz[c] / ring.pow(to - b.k);
                         ring.mul(x, ring.inv(y))
                     };
-                    subtract(ring, &mut dz, ring.mul(unit, shift), &b.dz);
-                    subtract(ring, &mut z, ring.mul(unit, shift), &b.z);
+                    subtract(ring, Rc::make_mut(&mut dz).as_mut_slice(), ring.mul(unit, shift), &b.dz);
+                    subtract(ring, Rc::make_mut(&mut z).as_mut_slice(), ring.mul(unit, shift), &b.z);
                 } else {
                     assert!(target_length[c] <= to, "a target that is not in I^k");
                     pairs.push(Pair { k, source: j, to, target: c });
+                    above[j] = Some((z.clone(), dz.clone()));
                     table.insert((to, c), Reduced { k, z, dz });
                     break;
                 }
             }
         }
     }
+    // Only the boundaries are needed from here on.
+    let none = Rc::new(Vec::new());
+    table.values_mut().for_each(|x| x.z = none.clone());
+    echelon.iter_mut().flatten().for_each(|x| x.0 = Vec::new());
     Boundaries { top, table, echelon, pairs, permanent }
 }
 
