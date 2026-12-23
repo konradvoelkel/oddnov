@@ -58,6 +58,8 @@ The tables were computed by a version that kept everything in memory. The presen
 | p | t ≤ | Before | Now |
 |---|---|---|---|
 | 11 | 220 | 190 MB | 75 MB |
+| 11 | 329 | 2.2 GB | 698 MB |
+| 3 | 69 | 1.5 GB | 824 MB |
 | 13 | 312 | 443 MB | 158 MB |
 | 13 | 369 | 1198 MB | 354 MB |
 

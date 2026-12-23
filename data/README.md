@@ -13,7 +13,8 @@ One file for each prime, the output of `oddnov P T`, packed with gzip.
 | `19.txt.gz` | 659 | 23,688 |
 | `23.txt.gz` | 812 | 35,698 |
 
-They were computed on 2026-12-23 by an earlier version (commit `fea9dff`). `scripts/check.sh data` compares the present version with them in a shorter range; README, section "Checks", says how
+They were computed on 2026-12-23 by an earlier version (commit `fea9dff`). The present version gives the same files for p = 3 and p = 11;
+`scripts/check.sh data` compares it with all of them in a shorter range; README, section "Checks", says how
 far the two were compared at all.
 
 The first line has p, T and the precision R. The degree t is the internal degree divided by 2p - 2, so the stem is (2p - 2) t - s. The other lines:
