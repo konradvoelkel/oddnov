@@ -126,6 +126,25 @@ fn run<const N: usize>(ring: ring::Ring<N>, text: &[String]) {
         for &t in &degrees {
             rows[t].all.iter_mut().for_each(Boundaries::forget);
         }
+        if std::env::var_os("ODDNOV_MEMORY").is_some() {
+            let mb = |x: usize| x / 1_000_000;
+            let [d, images, delta, phi] = res.bytes();
+            let maps: Vec<[usize; 3]> = maps.iter().flatten().map(|x| x.map.bytes()).collect();
+            let sum = |i: usize| mb(maps.iter().map(|x| x[i]).sum());
+            let rows: usize = rows.iter().flat_map(|r| &r.all).map(Boundaries::bytes).sum();
+            eprintln!(
+                "memory t={} MB: d {} images {} delta {} phi {} | maps out {} delta {} phi {} | boundaries {}",
+                degrees[degrees.len() - 1],
+                mb(d),
+                mb(images),
+                mb(delta),
+                mb(phi),
+                sum(0),
+                sum(1),
+                sum(2),
+                mb(rows)
+            );
+        }
         begin += degrees.len();
         for t in (begin - degrees.len()).saturating_sub(window)..begin.saturating_sub(window) {
             res.forget(t);

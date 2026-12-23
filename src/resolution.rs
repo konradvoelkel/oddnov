@@ -71,6 +71,9 @@ impl<const N: usize> Sparse<N> {
         out.entries.shrink_to_fit();
         out
     }
+    pub fn bytes(&self) -> usize {
+        self.start.capacity() * 4 + self.entries.capacity() * size_of::<(u32, Int<N>)>()
+    }
     pub fn row(&self, i: usize) -> &[(u32, Int<N>)] {
         &self.entries[self.start[i] as usize..self.start[i + 1] as usize]
     }
@@ -121,6 +124,9 @@ impl<const N: usize> Packed<N> {
             out.start.push(out.index.len() as u32);
         }
         out
+    }
+    fn bytes(&self) -> usize {
+        self.start.capacity() * 4 + self.index.capacity() * 2 + self.value.capacity() * size_of::<Int<N>>()
     }
     fn row(&self, i: usize) -> impl Iterator<Item = (usize, &Int<N>)> {
         let range = self.start[i] as usize..self.start[i + 1] as usize;
@@ -183,6 +189,11 @@ pub struct Image<const N: usize> {
 }
 
 impl<const N: usize> Image<N> {
+    fn bytes(&self) -> usize {
+        (self.pivots.capacity() + self.free.capacity() + self.from.capacity()) * 8
+            + self.rest.bytes()
+            + self.combination.bytes()
+    }
     /// The image of 0, in a module with a basis of n elements.
     fn zero(n: usize) -> Self {
         Self {
@@ -224,6 +235,15 @@ impl<const N: usize> Resolution<N> {
         let mut images: Vec<Vec<Image<N>>> = (0..=last).map(|_| vec![Image::zero(0)]).collect();
         images[0][0].free = vec![0];
         Self { gens, d, images, delta }
+    }
+
+    /// Bytes of d, of the images, and of the values that are kept (delta, phi).
+    pub fn bytes(&self) -> [usize; 4] {
+        let d = self.d.iter().flatten().map(Sparse::bytes).sum();
+        let images = self.images.iter().flatten().map(Image::bytes).sum();
+        let values = self.delta.iter().flatten().flatten();
+        let delta = values.clone().map(|v| v.delta.bytes()).sum();
+        [d, images, delta, values.map(|v| v.phi.bytes()).sum()]
     }
 
     /// Drops d and the images in degree t.
@@ -394,6 +414,16 @@ impl<const N: usize> ChainMap<N> {
             out: (0..last).map(|_| Vec::new()).collect(),
             values: (0..last).map(|_| Vec::new()).collect(),
         }
+    }
+
+    /// Bytes of the matrices `out`, of delta and of phi.
+    pub fn bytes(&self) -> [usize; 3] {
+        let values = self.values.iter().flatten().flatten();
+        [
+            self.out.iter().flatten().map(Sparse::bytes).sum(),
+            values.clone().map(|v| v.delta.bytes()).sum(),
+            values.map(|v| v.phi.bytes()).sum(),
+        ]
     }
 
     pub fn forget(&mut self, u: usize) {

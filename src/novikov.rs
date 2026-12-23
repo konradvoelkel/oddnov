@@ -130,6 +130,15 @@ impl<const N: usize> Boundaries<N> {
             permanent: Vec::new(),
         }
     }
+    /// Bytes, roughly: shared vectors are counted once for each use.
+    pub fn bytes(&self) -> usize {
+        let v = |x: &Vec<Int<N>>| x.capacity() * size_of::<Int<N>>();
+        let t = |x: &Terms<N>| x.capacity() * size_of::<(u32, Int<N>)>();
+        self.table.0.iter().flatten().map(|r| v(&r.z) + v(&r.dz) + t(&r.terms) + 64).sum::<usize>()
+            + self.echelon.iter().flatten().map(|(a, b)| v(a) + v(b)).sum::<usize>()
+            + self.last.iter().map(t).sum::<usize>()
+            + self.permanent.iter().map(|x| v(&x.2) + 32).sum::<usize>()
+    }
     /// Keeps the classes only.
     pub fn forget(&mut self) {
         self.table = Table(Vec::new());
