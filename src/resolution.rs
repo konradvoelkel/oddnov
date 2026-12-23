@@ -157,13 +157,15 @@ impl<const N: usize> Image<N> {
 }
 
 pub struct Resolution<const N: usize> {
-    pub top: usize,
     /// By s: the degrees of the generators, ascending.
     pub gens: Vec<Vec<usize>>,
     /// By s and t: d: W_{s-1} -> W_s, in the bases l^E x (s = 0: empty).
     pub d: Vec<Vec<Sparse<N>>>,
     /// By s and t.
     images: Vec<Vec<Image<N>>>,
+    /// By s, generator and degree t (from that of the generator on): delta_y on W_{s-1}, and the sums of
+    /// `lower_terms`. This is all that later degrees need; d and the images can be dropped (`forget`).
+    delta: Vec<Vec<Vec<Value<N>>>>,
 }
 
 impl<const N: usize> Resolution<N> {
@@ -172,21 +174,30 @@ impl<const N: usize> Resolution<N> {
         offsets(monos, &self.gens[s], t)
     }
 
-    pub fn new(ring: Ring<N>, monos: &Monos, unit: &Unit<N>, to_q: &[Vec<Poly<N>>], top: usize, threads: usize) -> Self {
-        // Ext^s starts in degree about sp/2; the assertion below checks that this is enough.
+    /// The degree 0.
+    pub fn new(ring: Ring<N>, top: usize) -> Self {
+        // Ext^s starts in degree about sp/2; an assertion in `step` checks that this is enough.
         let last = 2 * top / ring.p as usize + 3;
         let mut gens = vec![Vec::new(); last + 1];
         gens[0].push(0);
-        let mut d: Vec<Vec<Sparse<N>>> = (0..=last).map(|_| Vec::new()).collect();
-        // By s, generator and degree t (from that of the generator on): delta_y on W_{s-1}, and the sums of
-        // `lower_terms`.
-        let mut delta: Vec<Vec<Vec<Value<N>>>> = (0..=last).map(|_| Vec::new()).collect();
-        for m in &mut d {
-            m.push(Sparse::empty());
-        }
+        let d = (0..=last).map(|_| vec![Sparse::empty()]).collect();
+        let delta = (0..=last).map(|_| Vec::new()).collect();
         let mut images: Vec<Vec<Image<N>>> = (0..=last).map(|_| vec![Image::zero(0)]).collect();
         images[0][0].free = vec![0];
-        for t in 1..=top {
+        Self { gens, d, images, delta }
+    }
+
+    /// Drops d and the images in degree t.
+    pub fn forget(&mut self, t: usize) {
+        self.d.iter_mut().for_each(|x| x[t] = Sparse::empty());
+        self.images.iter_mut().filter_map(|x| x.get_mut(t)).for_each(|x| *x = Image::zero(0));
+    }
+
+    /// The degree t, after all lower ones.
+    pub fn step(&mut self, ring: Ring<N>, monos: &Monos, unit: &Unit<N>, to_q: &[Vec<Poly<N>>], t: usize, threads: usize) {
+        let Self { gens, d, images, delta } = self;
+        let last = gens.len() - 1;
+        {
             let mut image = Image::zero(monos.count(t));
             d[0].push(Sparse::empty());
             // Only values from lower degrees are needed for this, so all s can be treated at once.
@@ -305,45 +316,63 @@ impl<const N: usize> Resolution<N> {
             }
             assert!(gens[last].is_empty() && image.free.is_empty(), "the resolution is longer than {last}");
         }
-        Self { top, gens, d, images }
+    }
+}
+
+/// The chain map W_s -> W_{s+a}, degree u -> u + b, that sends 1 to a cocycle of A⊗X_a of degree b (in the basis l^E x).
+pub struct ChainMap<const N: usize> {
+    pub a: usize,
+    pub b: usize,
+    cocycle: Vec<Int<N>>,
+    /// By s and u.
+    pub out: Vec<Vec<Sparse<N>>>,
+    /// By s, generator of X_{s+a} and degree of the source, from degree g - b on.
+    values: Vec<Vec<Vec<Value<N>>>>,
+}
+
+impl<const N: usize> ChainMap<N> {
+    pub fn new(res: &Resolution<N>, a: usize, b: usize, cocycle: Vec<Int<N>>) -> Self {
+        let last = res.gens.len() - a - 1;
+        Self { a, b, cocycle, out: (0..last).map(|_| Vec::new()).collect(), values: (0..last).map(|_| Vec::new()).collect() }
     }
 
-    /// The chain map W_s -> W_{s+a}, degree u -> u + b, that sends 1 to a cocycle of A⊗X_a of degree b (in the
-    /// basis l^E x). By s and u, for u + b <= top.
-    pub fn chain_map(
-        &self, ring: Ring<N>, monos: &Monos, unit: &Unit<N>, to_q: &[Vec<Poly<N>>], a: usize, b: usize,
-        cocycle: &[Int<N>], threads: usize,
-    ) -> Vec<Vec<Sparse<N>>> {
-        let last = self.gens.len() - a - 1;
-        let mut out: Vec<Vec<Sparse<N>>> = (0..last).map(|_| Vec::new()).collect();
-        // By s, generator of X_{s+a} and degree of the source, from degree g - b on.
-        let mut values: Vec<Vec<Vec<Value<N>>>> =
-            (0..last).map(|s| self.gens[s + a].iter().map(|_| Vec::new()).collect()).collect();
-        for u in 0..=self.top - b {
+    pub fn forget(&mut self, u: usize) {
+        self.out.iter_mut().for_each(|x| x[u] = Sparse::empty());
+    }
+
+    /// The degree u of the source, after all lower ones; the resolution has to be there in the degrees u and u + b.
+    pub fn step(&mut self, res: &Resolution<N>, ring: Ring<N>, monos: &Monos, unit: &Unit<N>, to_q: &[Vec<Poly<N>>], u: usize, threads: usize) {
+        let Self { a, b, cocycle, out, values } = self;
+        let (a, b) = (*a, *b);
+        let last = out.len();
+        for (s, v) in values.iter_mut().enumerate() {
+            v.resize_with(res.gens[s + a].len(), Vec::new);
+        }
+        {
             let work: Vec<(usize, usize, usize)> = (0..last)
-                .flat_map(|s| self.gens[s + a].iter().enumerate().take_while(|(_, &g)| g <= u + b).map(move |(y, &g)| (s, y, g)))
+                .flat_map(|s| res.gens[s + a].iter().enumerate().take_while(|(_, &g)| g <= u + b).map(move |(y, &g)| (s, y, g)))
                 .collect();
             // The source begins in degree 0; degrees below g - b have no values.
             let known = parallel(threads, work.len(), |i| {
                 let (s, y, g) = work[i];
-                let (start, height) = self.offsets(monos, s, u);
+                let (start, height) = res.offsets(monos, s, u);
                 let known = lower_terms(
-                    ring, monos, unit, &self.gens[s], &values[s][y], g.saturating_sub(b), b.saturating_sub(g), u, &start, height,
+                    ring, monos, unit, &res.gens[s], &values[s][y], g.saturating_sub(b), b.saturating_sub(g), u, &start, height,
                 );
                 known
             });
             let mut known = known.into_iter();
             for s in 0..last {
-                let height = self.offsets(monos, s, u).1;
-                let starts = self.offsets(monos, s + a, u + b).0;
+                let height = res.offsets(monos, s, u).1;
+                let starts = res.offsets(monos, s + a, u + b).0;
                 let mut columns = Vec::new();
                 let known: Vec<(Matrix<N>, Matrix<N>)> = known.by_ref().take(starts.len()).collect();
                 let solved = parallel(few(threads, &known), known.len(), |y| {
                     let (known, part) = known[y].clone();
-                    let degree = u + b - self.gens[s + a][y];
+                    let degree = u + b - res.gens[s + a][y];
                     let right = (s > 0 && u > 0)
-                        .then(|| out[s - 1][u].times(ring, &self.d[s + a][u + b], starts[y], starts[y] + monos.count(degree)));
-                    let (mut full, mut new) = correct(ring, monos, to_q, &self.images[s][u], known, right.as_ref(), degree);
+                        .then(|| out[s - 1][u].times(ring, &res.d[s + a][u + b], starts[y], starts[y] + monos.count(degree)));
+                    let (mut full, mut new) = correct(ring, monos, to_q, &res.images[s][u], known, right.as_ref(), degree);
                     if s == 0 && u == 0 {
                         full.a.copy_from_slice(&cocycle[starts[y]..starts[y] + full.cols]);
                         new.a.copy_from_slice(&full.a);
@@ -365,14 +394,13 @@ impl<const N: usize> Resolution<N> {
                 }
                 let full = Sparse::new(&full);
                 if s > 0 && u > 0 {
-                    let one = self.d[s][u].times(ring, &full, 0, full.cols);
-                    let two = out[s - 1][u].times(ring, &self.d[s + a][u + b], 0, full.cols);
+                    let one = res.d[s][u].times(ring, &full, 0, full.cols);
+                    let two = out[s - 1][u].times(ring, &res.d[s + a][u + b], 0, full.cols);
                     assert!(one.a == two.a, "not a chain map for s = {s}, u = {u}");
                 }
                 out[s].push(full);
             }
         }
-        out
     }
 }
 

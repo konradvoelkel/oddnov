@@ -111,6 +111,12 @@ impl<const N: usize> Boundaries<N> {
     pub fn empty() -> Self {
         Self { top: 0, table: Table(Vec::new()), echelon: Vec::new(), last: Vec::new(), pairs: Vec::new(), permanent: Vec::new() }
     }
+    /// Keeps the classes only.
+    pub fn forget(&mut self) {
+        self.table = Table(Vec::new());
+        self.last = Vec::new();
+        self.echelon = Vec::new();
+    }
     /// What `class_of` needs of d: W_{s-1} -> W_s, in less space. `differentials` has to be done with it.
     pub fn compress(&mut self) {
         for r in self.table.0.iter_mut().flatten() {
